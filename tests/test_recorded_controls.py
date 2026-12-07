@@ -161,8 +161,8 @@ async def test_recorded_recorder_session(client32: StudioLiveClient, mixer32: Fa
     for data in replies:
         await mixer32.send_raw(data)
         await asyncio.sleep(0.01)
-        states.append((client32.is_recording, client32.is_playing))
-    assert (True, False) in states  # recording is not reported as playback
+        states.append(client32.is_recording)
+    assert True in states
     await _settle(lambda: not client32.is_recording)
     assert client32.get_float("sdrecorder/transport/stop") == 1.0
     assert client32.recorder_warnings == []  # the console's "0" is not an error
@@ -177,6 +177,11 @@ async def test_store_scene_request_matches_recording(
 ) -> None:
     recorded = _store_requests()[-1]
     assert recorded["presetFile"].endswith("/02.SDK test scene.scn")
+    mixer32.files["presets/proj"] = [{"name": "01.SDK test.proj", "title": "SDK test"}]
+    mixer32.files["presets/proj/01.SDK test.proj"] = [
+        {"name": "01.New Scene.scn", "title": "New Scene"},
+        {"name": "02._ Empty Location _.scn", "title": "* Empty Location *"},
+    ]
     file = await client32.store_scene("01.SDK test.proj", "SDK test scene", slot=2)
     assert file == recorded["presetFile"]
     sent = [decode_json(p.payload) for p in mixer32.received if p.code == "JM"]
@@ -196,3 +201,33 @@ async def test_recorded_store_confirmation_updates_labels(
     assert client32.loaded_project == "SDK test"
     assert client32.loaded_scene == "SDK test scene"
     assert json.dumps(confirmations[-1]).count("SDK test scene") == 2
+
+
+async def test_fat_channel_and_solo_level_requests_match_recording(
+    client32: StudioLiveClient, mixer32: FakeMixer
+) -> None:
+    recorded = _recorded_requests("fat_channel_solo_level_24r.hex")
+    assert [(k, v) for k, v, _ in recorded] == [
+        ("line/ch19/gate/on", 0.0),
+        ("line/ch19/gate/on", 1.0),
+        ("line/ch19/eq/eqallon", 0.0),
+        ("line/ch19/eq/eqallon", 1.0),
+        ("line/ch19/limit/limiteron", 1.0),
+        ("line/ch19/limit/limiteron", 0.0),
+        ("mastersection/solo_level", pytest.approx(0.7489, abs=1e-4)),
+        ("mastersection/solo_level", pytest.approx(0.6589, abs=1e-4)),
+    ]
+    c = client32
+    await c.set_fat_channel("line/ch19", "gate", False)
+    await c.set_fat_channel("line/ch19", "gate", True)
+    await c.set_fat_channel("line/ch19", "eq", False)
+    await c.set_fat_channel("line/ch19", "eq", True)
+    await c.set_fat_channel("line/ch19", "limiter", True)
+    await c.set_fat_channel("line/ch19", "limiter", False)
+    await c.set_solo_level(recorded[6][1])
+    await c.set_solo_level(recorded[7][1])
+    sent = await _sent_pvs(mixer32, len(recorded))
+    for (key, value, flags), (rkey, rvalue, rflags) in zip(sent, recorded, strict=True):
+        assert key == rkey
+        assert value == pytest.approx(rvalue)
+        assert flags == rflags

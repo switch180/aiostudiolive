@@ -30,6 +30,16 @@ async def _received_pv(mixer: FakeMixer, key: str, count: int = 1) -> tuple[str,
     return matches()[count - 1]
 
 
+@pytest.fixture(autouse=True)
+def _empty_scene_slots(mixer: FakeMixer) -> None:
+    """Give the default project empty scene slots, as a console lists them."""
+    mixer.files["presets/proj/proj1.proj"] = [
+        {"name": "01.scene1.scn", "title": "Scene 1"},
+        {"name": "02._ Empty Location _.scn", "title": "* Empty Location *"},
+        {"name": "03._ Empty Location _.scn", "title": "* Empty Location *"},
+    ]
+
+
 # --- DCA groups -------------------------------------------------------------------
 
 
@@ -72,26 +82,18 @@ async def test_dca_named_on_console() -> None:
 # --- pan --------------------------------------------------------------------------
 
 
-async def test_pan(client: StudioLiveClient, mixer: FakeMixer) -> None:
+async def test_pan_reads(client: StudioLiveClient) -> None:
     assert client.get_pan("line/ch1") == 0.5
-    await client.set_pan("line/ch1", 0.2)
-    await _settle(lambda: mixer.values["line/ch1/pan"] == pytest.approx(0.2))
-    assert client.get_pan("line/ch1") == pytest.approx(0.2)
-    await client.set_pan("line/ch1", 7)
-    assert client.get_pan("line/ch1") == 1.0
 
 
-async def test_send_pan_uses_the_stereo_pair(client: StudioLiveClient, mixer: FakeMixer) -> None:
-    await client.set_send_pan("line/ch2", 5, 0.25)
-    assert (await _received_pv(mixer, "line/ch2/aux56_pan"))[1] == pytest.approx(0.25)
-    await client.set_send_pan("line/ch2", 6, 0.75)  # either side of the pair
-    assert (await _received_pv(mixer, "line/ch2/aux56_pan", 2))[1] == pytest.approx(0.75)
-    assert client.get_send_pan("line/ch2", 5) == pytest.approx(0.75)
+async def test_send_pan_reads_the_stereo_pair(client: StudioLiveClient) -> None:
+    assert client.get_send_pan("line/ch2", 5) == 0.5
+    assert client.get_send_pan("line/ch2", 6) == 0.5  # either side of the pair
 
 
 async def test_send_pan_rejects_mono_aux(client: StudioLiveClient) -> None:
     with pytest.raises(ValueError, match="stereo"):
-        await client.set_send_pan("line/ch2", 1, 0.5)
+        client.get_send_pan("line/ch2", 1)
     with pytest.raises(ValueError, match="aux must be"):
         client.get_send_pan("line/ch2", 0)
 
@@ -125,7 +127,11 @@ def test_high_pass_scale() -> None:
     assert high_pass_position_to_hz(0.0) is None  # off
     assert high_pass_position_to_hz(1.0) == pytest.approx(1000.0)
     assert high_pass_position_to_hz(0.22) == pytest.approx(55.0, abs=1.0)  # as UC shows it
-    assert high_pass_hz_to_position(24.0) == 0.0
+    assert high_pass_hz_to_position(24.0) > 0.0  # the lowest cutoff doesn't switch it off
+    assert high_pass_hz_to_position(1.0) == high_pass_hz_to_position(24.0)
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="finite"):
+            high_pass_hz_to_position(bad)
     assert high_pass_hz_to_position(5000.0) == 1.0
     assert high_pass_position_to_hz(high_pass_hz_to_position(120.0)) == pytest.approx(120.0)
 
@@ -170,34 +176,24 @@ async def test_routing_rejects_buses_and_bad_groups(client: StudioLiveClient) ->
 
 async def test_master_section(client: StudioLiveClient, mixer: FakeMixer) -> None:
     assert client.get_monitor_level() == 0.0
-    await client.set_monitor_level(0.6)
-    await _settle(lambda: mixer.values["mastersection/mon_level"] == pytest.approx(0.6))
     assert client.get_solo_level() == pytest.approx(0.65625)
+    await client.set_solo_level(0.75)
+    await _settle(lambda: mixer.values["mastersection/solo_level"] == pytest.approx(0.75))
     await client.set_solo_level(-1)
     assert client.get_solo_level() == 0.0
     assert not client.talkback_on
-    await client.set_talkback(True)
-    await _settle(lambda: mixer.values["mastersection/talkpressed"] == 1.0)
-    assert client.talkback_on
 
 
 # --- SD recorder ------------------------------------------------------------------
 
 
-async def test_recorder_transport(client: StudioLiveClient) -> None:
+async def test_recorder_state_follows_console(client: StudioLiveClient, mixer: FakeMixer) -> None:
     assert client.recorder_status == "Ready"
     assert not client.is_recording
-    await client.recorder_record()
-    await _settle(lambda: client.get_float("sdrecorder/transport/running") == 1.0)
-    assert client.is_recording
-    assert not client.is_playing  # recording, not playing back
-    await client.recorder_stop()
+    await mixer.apply("sdrecorder/transport/record", 1.0, exclude=None)
+    await _settle(lambda: client.is_recording)
+    await mixer.apply("sdrecorder/transport/stop", 1.0, exclude=None)
     await _settle(lambda: not client.is_recording)
-    assert client.get_float("sdrecorder/transport/stop") == 1.0
-    await client.recorder_play()
-    await _settle(lambda: client.is_playing)
-    await client.recorder_stop()
-    await _settle(lambda: not client.is_playing)
 
 
 async def test_recorder_warnings() -> None:
@@ -222,13 +218,14 @@ async def test_recorder_warnings() -> None:
 # --- mute all ---------------------------------------------------------------------
 
 
-async def test_mute_all_and_unmute_all(client: StudioLiveClient, mixer: FakeMixer) -> None:
-    channels = ["line/ch1", "line/ch8", "aux/ch3", "main/ch1", "filtergroup/ch2"]
-    await client.mute_all()
-    await _settle(lambda: all(client.is_muted(c) for c in channels[:4]))
-    await client.unmute_all()
+async def test_console_wide_mute_updates_every_channel(
+    client: StudioLiveClient, mixer: FakeMixer
+) -> None:
+    channels = ["line/ch1", "line/ch8", "aux/ch3", "main/ch1"]
+    await mixer.apply("mutegroup/allon", 1.0, exclude=None)  # e.g. pressed on the console
+    await _settle(lambda: all(client.is_muted(c) for c in channels))
+    await mixer.apply("mutegroup/alloff", 1.0, exclude=None)
     await _settle(lambda: not any(client.is_muted(c) for c in channels))
-    assert mixer.values["mutegroup/allon"] == 0.0  # momentary controls
 
 
 # --- scenes -----------------------------------------------------------------------
@@ -242,11 +239,9 @@ async def test_store_scene_uses_first_empty_slot(client: StudioLiveClient) -> No
     assert "Late show" in titles
 
 
-async def test_store_scene_overwrites_a_given_slot(client: StudioLiveClient) -> None:
-    file = await client.store_scene("proj1.proj", "Rehearsal", slot=1)
-    assert file.endswith("/01.Rehearsal.scn")
-    names = [f["name"] for f in await client.list_scenes("proj1.proj")]
-    assert "01.scene1.scn" not in names
+async def test_store_scene_refuses_occupied_slot(client: StudioLiveClient) -> None:
+    with pytest.raises(StudioLiveError, match="in use"):
+        await client.store_scene("proj1.proj", "Rehearsal", slot=1)
 
 
 async def test_store_scene_rejections(client: StudioLiveClient, mixer: FakeMixer) -> None:
@@ -255,6 +250,12 @@ async def test_store_scene_rejections(client: StudioLiveClient, mixer: FakeMixer
             await client.store_scene("proj1.proj", bad, slot=3)
     with pytest.raises(ValueError, match="slot"):
         await client.store_scene("proj1.proj", "x", slot=100)
+    for project in ("../x.proj", "a/b.proj", "proj1", ".proj"):
+        with pytest.raises(ValueError, match="file name"):
+            await client.store_scene(project, "x")
+    with pytest.raises(StudioLiveError, match="no project"):
+        await client.store_scene("missing.proj", "x")
+    mixer.files["presets/proj"].append({"name": "full.proj", "title": "Full"})
     mixer.files["presets/proj/full.proj"] = [{"name": "01.a.scn", "title": "a"}]
     with pytest.raises(StudioLiveError, match="no empty"):
         await client.store_scene("full.proj", "x")
@@ -265,11 +266,21 @@ async def test_store_scene_rejections(client: StudioLiveClient, mixer: FakeMixer
 
 
 async def test_store_scene_times_out_without_confirmation(
-    client: StudioLiveClient, mixer: FakeMixer
+    client: StudioLiveClient, mixer: FakeMixer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mixer.silent = True
+    async def ignore(_file: str) -> None:
+        return None
+
+    monkeypatch.setattr(mixer, "_store_preset", ignore)
     with pytest.raises(StudioLiveError, match="did not confirm"):
-        await client.store_scene("proj1.proj", "x", slot=3, timeout=0.2)
+        await client.store_scene("proj1.proj", "x", timeout=0.3)
+
+
+async def test_concurrent_stores_use_different_slots(client: StudioLiveClient) -> None:
+    files = await asyncio.gather(
+        client.store_scene("proj1.proj", "One"), client.store_scene("proj1.proj", "Two")
+    )
+    assert sorted(f.rsplit("/", 1)[1][:2] for f in files) == ["02", "03"]
 
 
 async def test_recall_scene_and_loaded_labels(client: StudioLiveClient, mixer: FakeMixer) -> None:
@@ -281,6 +292,10 @@ async def test_recall_scene_and_loaded_labels(client: StudioLiveClient, mixer: F
     )
     jm = [p for p in mixer.received if p.code == "JM" and b"RestorePreset" in p.payload][-1]
     assert b"presets/proj/proj1.proj/01.scene1.scn" in jm.payload
+    with pytest.raises(StudioLiveError, match="no scene"):
+        await client.recall_scene("proj1.proj", "02.other.scn")
+    with pytest.raises(ValueError, match="file name"):
+        await client.recall_scene("proj1.proj", "../x.scn")
 
 
 # --- connection health ------------------------------------------------------------

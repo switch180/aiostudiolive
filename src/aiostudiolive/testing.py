@@ -149,12 +149,11 @@ class FakeMixer:
         self.clients: set[asyncio.StreamWriter] = set()
         self.files: dict[str, list[dict[str, Any]]] = {
             "presets/proj": [{"name": "proj1.proj", "title": "Project 1"}],
-            "presets/proj/proj1.proj": [
-                {"name": "01.scene1.scn", "title": "Scene 1"},
-                {"name": "02._ Empty Location _.scn", "title": "* Empty Location *"},
-            ],
+            "presets/proj/proj1.proj": [{"name": "scene1.scn", "title": "Scene 1"}],
         }
         self.silent = False  # stop answering (liveness tests)
+        self.no_sync = False  # accept connections but never send the state (hung console)
+        self.accepts: list[float] = []  # loop time of every accepted connection
         self.meter_targets: set[tuple[str, int]] = set()
         self._server: asyncio.Server | None = None
         self.port = 0
@@ -180,6 +179,7 @@ class FakeMixer:
 
     async def _client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self.clients.add(writer)
+        self.accepts.append(asyncio.get_running_loop().time())
         framer = p.FrameReader()
         try:
             while data := await reader.read(65536):
@@ -209,7 +209,7 @@ class FakeMixer:
             msg = p.decode_json(pkt.payload)
             if msg.get("id") == "StorePreset":
                 await self._store_preset(str(msg.get("presetFile", "")))
-            elif msg.get("id") == "Subscribe":
+            elif msg.get("id") == "Subscribe" and not self.no_sync:
                 await self._send(writer, "JM", p.encode_json({"id": "SubscriptionReply"}))
                 blob = self._state_payload()
                 if self.chunked:
@@ -274,7 +274,11 @@ class FakeMixer:
         await self.broadcast("JM", p.encode_json(reply))
 
     def _mute_paths(self) -> list[str]:
-        return [k for k in self.values if k.endswith("/mute") and k.count("/") == 2]
+        return [
+            k
+            for k in self.values
+            if k.endswith("/mute") and k.count("/") == 2 and k.split("/", 1)[0] in MS_CODES
+        ]
 
     async def _mute_all(self, muted: bool) -> None:
         """Mute or unmute everything; muting is reported as a compact bitmap, like the console."""

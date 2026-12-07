@@ -11,6 +11,8 @@ import random
 import struct
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 from . import protocol as p
@@ -43,6 +45,15 @@ LIVENESS_TIMEOUT = 5.0
 CONNECT_TIMEOUT = 15.0
 RECONNECT_MIN = 2.0
 RECONNECT_MAX = 30.0
+
+
+class DisconnectReason(StrEnum):
+    """Why the connection to the console ended (or a connection attempt failed)."""
+
+    NO_REPLY = "no_reply"  # connected, but the console stopped sending
+    REFUSED = "refused"  # the console refused the connection
+    UNREACHABLE = "unreachable"  # no answer at all (timeout, no route)
+    CLOSED_BY_PEER = "closed_by_peer"  # the console closed or reset the connection
 
 
 class StudioLiveError(Exception):
@@ -92,6 +103,18 @@ class StudioLiveClient:
         self._meter_cb: Callable[[MeterFrame], None] | None = None
         self._last_rx: float | None = None
         self._last_rtt: float | None = None
+        self._gen = 0  # connection generation; stale tasks from older connections are ignored
+        self._session_tasks: set[asyncio.Task[None]] = set()
+        self._reconnect_task: asyncio.Task[None] | None = None
+        self._dead: asyncio.Event = asyncio.Event()
+        self._connecting = False
+        self.last_disconnect_reason: DisconnectReason | None = None
+        self.connected_since: datetime | None = None
+        self.disconnected_since: datetime | None = None
+        self.reconnect_attempts = 0
+        self._last_rx_wall: datetime | None = None
+        self._tcp_open = False
+        self._store_lock = asyncio.Lock()
 
     # ---------------------------------------------------------------- events
     def on_change(self, cb: ChangeCallback) -> Callable[[], None]:
@@ -117,6 +140,11 @@ class StudioLiveClient:
         if self.connected == value:
             return
         self.connected = value
+        now = datetime.now(UTC)
+        if value:
+            self.connected_since, self.disconnected_since = now, None
+        else:
+            self.connected_since, self.disconnected_since = None, now
         for cb in list(self._conn_cbs):
             try:
                 cb(value)
@@ -124,45 +152,93 @@ class StudioLiveClient:
                 _LOGGER.exception("connection callback failed")
 
     # ------------------------------------------------------------ lifecycle
+    @property
+    def connection_state(self) -> str:
+        """``"connected"``, ``"connecting"`` (first connect or reconnecting), ``"disconnected"``
+        or ``"closed"`` (after :meth:`close`). See also :attr:`last_disconnect_reason`."""
+        if self.connected:
+            return "connected"
+        if self._closing:
+            return "closed"
+        if self._connecting or (
+            self._reconnect_task is not None and not self._reconnect_task.done()
+        ):
+            return "connecting"
+        return "disconnected"
+
     async def connect(self, timeout: float = CONNECT_TIMEOUT) -> None:
         """Connect, subscribe, and wait for the full state dump."""
         self._closing = False
         try:
             await asyncio.wait_for(self._open(), timeout)
-        except (TimeoutError, OSError) as err:
+        except (TimeoutError, OSError, StudioLiveError) as err:
             # A failed first connect leaves nothing running (no reconnect loop).
+            reason = self._attempt_reason(err)
             await self.close()
+            self.last_disconnect_reason = reason
             raise CannotConnect(f"cannot connect to {self.host}:{self.port}: {err!r}") from err
 
     async def _open(self) -> None:
-        self._synced.clear()
-        self._subscribed.clear()
-        self._chunks.reset()
-        self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
-        self._touch()
-        self._spawn(self._read_loop())
-        sub = dict(p.SUBSCRIBE_DEFAULTS)
-        sub["clientDescription"] = self.client_name
-        await self._send("JM", p.encode_json(sub))
-        await self._synced.wait()
-        self._spawn(self._keepalive_loop())
-        if self._meter_transport is not None:
-            await self._send_meter_port()
-        self._set_connected(True)
+        """One connection attempt. Raises when the console doesn't complete the handshake."""
+        self._gen += 1
+        gen = self._gen
+        self._connecting = True
+        self._tcp_open = False
+        try:
+            self._synced.clear()
+            self._subscribed.clear()
+            self._dead = asyncio.Event()
+            self._chunks.reset()
+            self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
+            self._tcp_open = True
+            self._loop_time = asyncio.get_running_loop().time()
+            self._spawn_session(self._read_loop(gen))
+            sub = dict(p.SUBSCRIBE_DEFAULTS)
+            sub["clientDescription"] = self.client_name
+            await self._send("JM", p.encode_json(sub))
+            synced = asyncio.ensure_future(self._synced.wait())
+            dead = asyncio.ensure_future(self._dead.wait())
+            try:
+                await asyncio.wait({synced, dead}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                synced.cancel()
+                dead.cancel()
+            if not self._synced.is_set():
+                raise StudioLiveError("connection closed before the console sent its state")
+            self._spawn_session(self._keepalive_loop(gen))
+            if self._meter_transport is not None:
+                await self._send_meter_port()
+            self.last_disconnect_reason = None
+            self._set_connected(True)
+        except BaseException:
+            await self._end_session()
+            raise
+        finally:
+            self._connecting = False
 
     async def close(self) -> None:
         """Unsubscribe and stop; disables auto-reconnect."""
         self._closing = True
+        self._gen += 1  # anything still running belongs to an old connection now
         self._close_meters()
         if self._writer and not self._writer.is_closing():
             with contextlib.suppress(Exception):
                 await self._send("JM", p.encode_json({"id": "Unsubscribe"}))
-        await self._teardown()
+        reconnect, self._reconnect_task = self._reconnect_task, None
+        if reconnect is not None and reconnect is not asyncio.current_task():
+            reconnect.cancel()
+        await self._end_session()
         for task in list(self._tasks):
-            task.cancel()
+            if task is not asyncio.current_task():
+                task.cancel()
         self._tasks.clear()
 
-    async def _teardown(self) -> None:
+    async def _end_session(self) -> None:
+        """Close the socket and stop this connection's tasks (not the reconnect loop)."""
+        for task in list(self._session_tasks):
+            if task is not asyncio.current_task():
+                task.cancel()
+        self._session_tasks.clear()
         writer, self._writer, self._reader = self._writer, None, None
         if writer is not None:
             writer.close()
@@ -172,33 +248,83 @@ class StudioLiveClient:
             if not fut.done():
                 fut.set_exception(StudioLiveError("connection lost"))
         self._file_waiters.clear()
+        self._file_parts.clear()
         self._set_connected(False)
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Any) -> asyncio.Task[None]:
         task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
-    async def _connection_lost(self) -> None:
-        await self._teardown()
-        for task in list(self._tasks):
-            if task is not asyncio.current_task():
-                task.cancel()
-        if self.auto_reconnect and not self._closing:
-            self._spawn(self._reconnect_loop())
+    def _spawn_session(self, coro: Any) -> None:
+        task = self._spawn(coro)
+        self._session_tasks.add(task)
+        task.add_done_callback(self._session_tasks.discard)
+
+    def _attempt_reason(self, err: BaseException) -> DisconnectReason:
+        """Classify a failed connection attempt."""
+        if isinstance(err, ConnectionRefusedError):
+            return DisconnectReason.REFUSED
+        if isinstance(err, StudioLiveError | ConnectionResetError):
+            return DisconnectReason.CLOSED_BY_PEER
+        if isinstance(err, TimeoutError) and self._tcp_open:
+            return DisconnectReason.NO_REPLY  # connected, but the console never sent its state
+        return DisconnectReason.UNREACHABLE
+
+    def _lost(self, gen: int, reason: DisconnectReason) -> None:
+        """A connection of generation ``gen`` ended. Ignored for stale or unfinished ones."""
+        if gen != self._gen or self._closing:
+            return
+        if self._connecting:
+            self._dead.set()  # the attempt in progress fails on its own
+            return
+        self._gen += 1
+        self.last_disconnect_reason = reason
+        self.reconnect_attempts = 0
+        _LOGGER.debug("lost connection to %s: %s", self.host, reason)
+        self._spawn(self._after_loss())
+
+    async def _after_loss(self) -> None:
+        await self._end_session()
+        if not self.auto_reconnect or self._closing:
+            return
+        if self._reconnect_task is None or self._reconnect_task.done():
+            self._reconnect_task = self._spawn(self._reconnect_loop())
 
     async def _reconnect_loop(self) -> None:
         delay = RECONNECT_MIN
+        lost_at = time.monotonic()
         while not self._closing:
             await asyncio.sleep(delay)
+            self.reconnect_attempts += 1
             try:
                 await asyncio.wait_for(self._open(), CONNECT_TIMEOUT)
-                _LOGGER.info("reconnected to %s", self.host)
-                return
-            except (TimeoutError, OSError) as err:
-                _LOGGER.debug("reconnect to %s failed: %r", self.host, err)
-                await self._teardown()
+            except (TimeoutError, OSError, StudioLiveError) as err:
+                self.last_disconnect_reason = self._attempt_reason(err)
                 delay = min(delay * 2, RECONNECT_MAX)
+                if self.reconnect_attempts == 1:
+                    _LOGGER.warning(
+                        "cannot reconnect to %s (%s); retrying",
+                        self.host,
+                        self.last_disconnect_reason,
+                    )
+                else:
+                    _LOGGER.debug(
+                        "reconnect %d to %s failed (%s); next try in %.0f s",
+                        self.reconnect_attempts,
+                        self.host,
+                        self.last_disconnect_reason,
+                        delay,
+                    )
+                continue
+            _LOGGER.info(
+                "reconnected to %s after %s (%d attempts)",
+                self.host,
+                _duration(time.monotonic() - lost_at),
+                self.reconnect_attempts,
+            )
+            return
 
     # -------------------------------------------------------------- I/O
     async def _send(
@@ -210,25 +336,29 @@ class StudioLiveClient:
         await self._writer.drain()
 
     def _touch(self) -> None:
+        """Record that bytes arrived from the console."""
         self._loop_time = asyncio.get_running_loop().time()
         self._last_rx = time.monotonic()
+        self._last_rx_wall = datetime.now(UTC)
 
-    async def _keepalive_loop(self) -> None:
+    async def _keepalive_loop(self, gen: int) -> None:
         loop = asyncio.get_running_loop()
         try:
             while True:
                 await asyncio.sleep(KEEPALIVE_INTERVAL)
+                # Liveness is "any byte received": the console streams state changes and
+                # periodic updates, and it does not reliably answer the keepalive itself.
                 if loop.time() - self._loop_time > LIVENESS_TIMEOUT:
-                    _LOGGER.warning("no traffic from %s; reconnecting", self.host)
-                    self._spawn(self._connection_lost())
+                    _LOGGER.debug("no traffic from %s for %.0f s", self.host, LIVENESS_TIMEOUT)
+                    self._lost(gen, DisconnectReason.NO_REPLY)
                     return
                 rid = random.randint(0, 0xFFFF)  # noqa: S311 - not security sensitive
                 await self._send("KA")
                 await self._send("FR", struct.pack(">H", rid) + b"Ftbr\x00\x00")
         except (OSError, StudioLiveError):
-            self._spawn(self._connection_lost())
+            self._lost(gen, DisconnectReason.CLOSED_BY_PEER)
 
-    async def _read_loop(self) -> None:
+    async def _read_loop(self, gen: int) -> None:
         framer = p.FrameReader()
         assert self._reader is not None
         reader = self._reader
@@ -250,9 +380,8 @@ class StudioLiveClient:
                     except Exception as err:
                         _LOGGER.debug("dropping malformed %s packet: %r", pkt.code, err)
         except OSError as err:
-            _LOGGER.debug("read error: %r", err)
-        if not self._closing:
-            self._spawn(self._connection_lost())
+            _LOGGER.debug("read error from %s: %r", self.host, err)
+        self._lost(gen, DisconnectReason.CLOSED_BY_PEER)
 
     # ------------------------------------------------------------ handlers
     def _state_blob(self, pkt: p.Packet) -> bytes | None:
@@ -465,6 +594,7 @@ class StudioLiveClient:
             raw = await asyncio.wait_for(fut, timeout)
         finally:
             self._file_waiters.pop(rid, None)
+            self._file_parts.pop(rid, None)
         data = json.loads(raw.decode("utf-8", "replace"))
         files = data.get("files", []) if isinstance(data, dict) else []
         return [f for f in files if isinstance(f, dict)]
@@ -483,24 +613,7 @@ class StudioLiveClient:
     def dca_name(self, group: int) -> str:
         return self.channel_name(self.dca(group)) or f"DCA {group}"
 
-    # mute all ----------------------------------------------------------------
-    async def mute_all(self) -> None:
-        """Mute every channel and bus on the console."""
-        await self.set_value("mutegroup/allon", 1.0)
-
-    async def unmute_all(self) -> None:
-        """Unmute every channel and bus on the console.
-
-        This also unmutes channels that were muted before :meth:`mute_all`; the console does
-        not remember the earlier mute states.
-        """
-        await self.set_value("mutegroup/alloff", 1.0)
-
     # pan -------------------------------------------------------------------
-    async def set_pan(self, channel: str, position: float) -> None:
-        """Pan a channel: 0 = left, 0.5 = centre, 1 = right."""
-        await self.set_value(f"{channel}/pan", _clamp01(position))
-
     def get_pan(self, channel: str) -> float | None:
         return self.get_float(f"{channel}/pan")
 
@@ -511,10 +624,6 @@ class StudioLiveClient:
         if not (self.is_linked(f"aux/ch{first}") or self.is_linked(f"aux/ch{first + 1}")):
             raise ValueError(f"aux {aux} is not part of a stereo pair; only stereo sends pan")
         return f"{source}/aux{first}{first + 1}_pan"
-
-    async def set_send_pan(self, source: str, aux: int, position: float) -> None:
-        """Pan a channel's send into a stereo aux pair (``aux`` may be either side)."""
-        await self.set_value(self._send_pan_path(source, aux), _clamp01(position))
 
     def get_send_pan(self, source: str, aux: int) -> float | None:
         return self.get_float(self._send_pan_path(source, aux))
@@ -587,10 +696,6 @@ class StudioLiveClient:
         return bool(self.get_float(path))
 
     # master section --------------------------------------------------------
-    async def set_monitor_level(self, position: float) -> None:
-        """Monitor output level as a 0..1 position."""
-        await self.set_value("mastersection/mon_level", _clamp01(position))
-
     def get_monitor_level(self) -> float | None:
         v = self.get_float("mastersection/mon_level")
         return None if v is None else _clamp01(v)
@@ -602,9 +707,6 @@ class StudioLiveClient:
     def get_solo_level(self) -> float | None:
         v = self.get_float("mastersection/solo_level")
         return None if v is None else _clamp01(v)
-
-    async def set_talkback(self, on: bool) -> None:
-        await self.set_value("mastersection/talkpressed", 1.0 if on else 0.0)
 
     @property
     def talkback_on(self) -> bool:
@@ -619,11 +721,6 @@ class StudioLiveClient:
     @property
     def is_recording(self) -> bool:
         return bool(self.get_float("sdrecorder/transport/record"))
-
-    @property
-    def is_playing(self) -> bool:
-        """True while the recorder plays back (not while it records)."""
-        return bool(self.get_float("sdrecorder/transport/play")) and not self.is_recording
 
     @property
     def recorder_record_time(self) -> str | None:
@@ -642,25 +739,30 @@ class StudioLiveClient:
             out.append(err)
         return out
 
-    async def recorder_record(self) -> None:
-        await self.set_value("sdrecorder/transport/record", 1.0)
-
-    async def recorder_play(self) -> None:
-        await self.set_value("sdrecorder/transport/play", 1.0)
-
-    async def recorder_stop(self) -> None:
-        await self.set_value("sdrecorder/transport/stop", 1.0)
-
     # scenes ----------------------------------------------------------------
-    async def recall_scene(self, project: str, scene: str) -> None:
-        """Recall ``scene`` (a file name from :meth:`list_scenes`) of ``project``."""
+    async def recall_scene(self, project: str, scene: str, timeout: float = 5.0) -> None:
+        """Recall ``scene`` (a file name from :meth:`list_scenes`) of ``project``.
+
+        Raises :class:`StudioLiveError` when the scene isn't stored in that project.
+        """
+        _check_file_name(scene, ".scn")
+        names = [f.get("name") for f in await self.list_scenes(project, timeout)]
+        if scene not in names or "Empty Location" in scene:
+            raise StudioLiveError(f"no scene {scene} in {project}")
         await self.recall_project(project, scene)
+
+    async def _require_project(self, project: str, timeout: float) -> None:
+        _check_file_name(project, ".proj")
+        names = [f.get("name") for f in await self.list_files("presets/proj", timeout)]
+        if project not in names or "Empty Location" in project:
+            raise StudioLiveError(f"no project {project} on the console")
 
     async def list_scenes(self, project: str, timeout: float = 5.0) -> list[dict[str, Any]]:
         """Scene slots of ``project`` (a file name from ``list_files("presets/proj")``).
 
         Unused slots are listed too, titled ``"* Empty Location *"``.
         """
+        _check_file_name(project, ".proj")
         return await self.list_files(f"presets/proj/{project}", timeout)
 
     async def store_scene(
@@ -668,20 +770,29 @@ class StudioLiveClient:
     ) -> str:
         """Save the current mix as scene ``name`` in ``project``; returns the scene file.
 
-        ``slot`` (1-99) picks the scene slot and overwrites a scene stored there. By default
-        the first empty slot is used. Raises :class:`StudioLiveError` when scene storing is
-        disabled on the console, there is no empty slot, or the console does not confirm.
+        ``slot`` (1-99) picks an empty scene slot; by default the first empty one is used.
+        Occupied slots are refused (overwriting isn't supported). Raises
+        :class:`StudioLiveError` when scene storing is disabled on the console, the project
+        doesn't exist, the slot is in use or none is free, or the console doesn't confirm.
         """
         if not name.strip() or any(c in name for c in _BAD_NAME_CHARS):
             raise ValueError("scene name must be non-empty, without dots, slashes or NULs")
+        if slot is not None and not 1 <= slot <= 99:
+            raise ValueError("slot must be 1-99")
         if self.get_float("presets/storedisabled"):
             raise StudioLiveError("storing scenes is disabled on the console")
+        async with self._store_lock:
+            return await self._store_scene(project, name, slot, timeout)
+
+    async def _store_scene(self, project: str, name: str, slot: int | None, timeout: float) -> str:
+        await self._require_project(project, timeout)
+        empty = _empty_slots(await self.list_scenes(project, timeout))
         if slot is None:
-            slot = _first_empty_slot(await self.list_scenes(project, timeout))
-            if slot is None:
+            if not empty:
                 raise StudioLiveError(f"no empty scene slot in {project}")
-        if not 1 <= slot <= 99:
-            raise ValueError("slot must be 1-99")
+            slot = empty[0]
+        elif slot not in empty:
+            raise StudioLiveError(f"scene slot {slot} of {project} is in use")
         file = f"presets/proj/{project}/{slot:02d}.{name.strip()}.scn"
         fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
@@ -720,6 +831,11 @@ class StudioLiveClient:
     def seconds_since_traffic(self) -> float | None:
         """Seconds since the console last sent anything (None before the first packet)."""
         return None if self._last_rx is None else time.monotonic() - self._last_rx
+
+    @property
+    def last_rx(self) -> datetime | None:
+        """When the console last sent anything (UTC), or None."""
+        return self._last_rx_wall
 
     @property
     def last_rtt(self) -> float | None:
@@ -803,7 +919,7 @@ class StudioLiveClient:
         if fw is None:
             return None
         parts = fw.strip().split(".")
-        if not all(p.isdigit() for p in parts):
+        if not all(p.isascii() and p.isdigit() for p in parts):
             return None
         return tuple(int(p) for p in parts)
 
@@ -832,6 +948,7 @@ def _clamp01(value: float) -> float:
 _BAD_NAME_CHARS = frozenset((".", "/", "\\", "\x00"))
 HPF_MIN_HZ = 24.0
 HPF_MAX_HZ = 1000.0
+HPF_MIN_POSITION = 0.001  # smallest "on" position; 0 is off
 
 
 def high_pass_position_to_hz(position: float) -> float | None:
@@ -842,14 +959,39 @@ def high_pass_position_to_hz(position: float) -> float | None:
 
 
 def high_pass_hz_to_position(hz: float) -> float:
-    """High-pass cutoff in Hz to a 0..1 position (clamped to 24-1000 Hz)."""
+    """High-pass cutoff in Hz to a 0..1 position (clamped to the console's 24-1000 Hz range).
+
+    Position 0 means "off", so the lowest cutoff maps just above it and never switches the
+    filter off. Raises ``ValueError`` for non-finite values.
+    """
+    if not math.isfinite(hz):
+        raise ValueError("cutoff must be a finite number of Hz")
     hz = min(HPF_MAX_HZ, max(HPF_MIN_HZ, hz))
-    return math.log(hz / HPF_MIN_HZ) / math.log(HPF_MAX_HZ / HPF_MIN_HZ)
+    pos = math.log(hz / HPF_MIN_HZ) / math.log(HPF_MAX_HZ / HPF_MIN_HZ)
+    return max(HPF_MIN_POSITION, pos)
 
 
-def _first_empty_slot(files: list[dict[str, Any]]) -> int | None:
+def _empty_slots(files: list[dict[str, Any]]) -> list[int]:
+    out = []
     for f in files:
         title, fname = str(f.get("title", "")), str(f.get("name", ""))
-        if "Empty Location" in title and fname[:2].isdigit():
-            return int(fname[:2])
-    return None
+        prefix = fname[:2]
+        if "Empty Location" in title and prefix.isascii() and prefix.isdigit():
+            out.append(int(prefix))
+    return sorted(out)
+
+
+def _check_file_name(name: str, ext: str) -> None:
+    """A single console file name with extension ``ext`` (no paths)."""
+    if (
+        not name.endswith(ext)
+        or len(name) <= len(ext)
+        or ".." in name
+        or any(c in name for c in ("/", "\\", "\x00"))
+    ):
+        raise ValueError(f"expected a {ext} file name without a path, got {name!r}")
+
+
+def _duration(seconds: float) -> str:
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m{secs:02d}s" if minutes else f"{secs}s"

@@ -34,30 +34,26 @@ await mixer.set_mute_group(1, True)
 print(mixer.mute_group_name(1))
 ```
 
-## DCA groups and mute all
+## DCA groups
 
 ```python
 dca = mixer.dca(3)  # DCA groups 1-24 work with the volume, mute and solo methods
 await mixer.set_volume_db(dca, -6.0)
 await mixer.set_mute(dca, True)
 print(mixer.dca_name(3))
-
-await mixer.mute_all()
-await mixer.unmute_all()  # unmutes every channel, including ones muted before
 ```
 
-`unmute_all()` doesn't restore earlier mute states. To bring back a set of muted channels, record `is_muted()` for them first and set them again afterwards.
+When the console mutes or unmutes everything at once, `is_muted()` follows for every channel.
 
-## Pan, routing and Fat Channel
+## Routing and Fat Channel
 
 ```python
-await mixer.set_pan("line/ch3", 0.25)  # 0 left, 0.5 centre, 1 right
-await mixer.set_send_pan("line/ch3", 5, 0.5)  # send into a stereo aux pair
 await mixer.set_main_assign("line/ch3", False)  # take it out of the main mix
 await mixer.set_subgroup_assign("line/ch3", "A", True)  # subgroups A-D
 
 await mixer.set_fat_channel("line/ch3", "comp", True)  # "gate", "comp", "eq", "limiter"
 await mixer.set_high_pass_hz("line/ch3", 80)  # None switches the filter off
+print(mixer.get_pan("line/ch3"), mixer.get_send_pan("line/ch3", 5))  # 0 left .. 1 right
 ```
 
 Methods raise `ValueError` for blocks or routes a channel doesn't have (buses have no gate, and only inputs and returns route to main and subgroups).
@@ -65,13 +61,9 @@ Methods raise `ValueError` for blocks or routes a channel doesn't have (buses ha
 ## Master section and SD recorder
 
 ```python
-await mixer.set_monitor_level(0.6)  # 0..1 positions
-await mixer.set_solo_level(0.5)
-await mixer.set_talkback(True)
-
-await mixer.recorder_record()  # needs an SD card in the console
+await mixer.set_solo_level(0.5)  # 0..1 position
+print(mixer.get_monitor_level(), mixer.talkback_on)
 print(mixer.recorder_status, mixer.is_recording, mixer.recorder_warnings)
-await mixer.recorder_stop()
 ```
 
 ## Scenes
@@ -84,17 +76,18 @@ await mixer.recall_scene("01.Show.proj", "02.Late set.scn")
 print(mixer.loaded_project, mixer.loaded_scene)
 ```
 
-Recalling a scene changes the whole console. `store_scene(..., slot=n)` overwrites the scene stored in slot `n`.
+Recalling a scene changes the whole console. `store_scene` only uses empty slots; it refuses a slot that holds a scene.
 
 ## Connection health and firmware
 
 ```python
 rtt = await mixer.ping()  # seconds; raises TimeoutError if the console doesn't answer
-print(mixer.seconds_since_traffic, mixer.last_rtt)
+print(mixer.connection_state, mixer.last_disconnect_reason, mixer.reconnect_attempts)
+print(mixer.connected_since, mixer.last_rx, mixer.seconds_since_traffic, mixer.last_rtt)
 print(mixer.firmware, mixer.firmware_date, mixer.firmware_version_tuple >= (3, 4))
 ```
 
-Poll `ping()` gently (every 30 s or more); `seconds_since_traffic` costs nothing to read.
+Poll `ping()` gently (every 30 s or more); the other values cost nothing to read. `last_disconnect_reason` is a `DisconnectReason`: `no_reply`, `refused`, `unreachable` or `closed_by_peer`.
 
 ## Meters
 
@@ -134,6 +127,7 @@ Consoles broadcast on UDP 47809 every few seconds. On a PC that also runs Univer
 ## Connection lifecycle
 
 - `connect()` raises `CannotConnect` if the console doesn't answer within 15 s.
-- Once connected, the client sends a keepalive every second. If nothing arrives for 5 s, it reconnects with exponential backoff (2 s up to 30 s).
+- Once connected, the client sends a keepalive every second. If nothing arrives for 5 s, it reconnects with exponential backoff (2 s up to 30 s). A console that accepts the connection but never sends its state counts as a failed attempt, and the backoff keeps growing.
+- Logging: retries are logged at DEBUG, the first failed reconnect once at WARNING, and recovery at INFO (with the outage length and number of attempts).
 - `on_connection(cb)` reports connection changes.
 - `close()` unsubscribes and stops reconnecting.
