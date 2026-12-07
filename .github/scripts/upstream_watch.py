@@ -7,6 +7,7 @@ Uses only the gh CLI (GH_TOKEN) and the standard library.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -99,6 +100,8 @@ def assign_copilot(number: str) -> bool:
     logins = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}", "--jq", ".assignees[].login")
     if "copilot" in logins.lower():
         return True
+    had = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}", "--jq", ".labels[].name")
+    already_labelled = "copilot" in had.split()
     gh(
         "label",
         "create",
@@ -111,6 +114,18 @@ def assign_copilot(number: str) -> bool:
     )
     gh("issue", "edit", number, "--add-label", "copilot", check=False)
     print(f"::warning::Copilot not assigned to #{number} (token refused); labelled 'copilot'.")
+    # One-click hand-off: the owner assigns Copilot in the UI (their own Copilot licence).
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "")
+    if not already_labelled and owner and re.fullmatch(r"[A-Za-z0-9-]+", owner):
+        gh(
+            "issue",
+            "comment",
+            number,
+            "--body",
+            f"@{owner}: new upstream commits to review. To let Copilot port them, set "
+            "**Assignees → Copilot** on this issue (Actions tokens can't start the Copilot agent).",
+            check=False,
+        )
     return False
 
 

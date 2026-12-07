@@ -38,6 +38,7 @@ jobs:
       # Populated by GitHub only for pull requests from this repository (never from forks).
       PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
       ACTOR: ${{ github.event.workflow_run.actor.login }}
+      OWNER: ${{ github.repository_owner }}
     steps:
       - name: Describe the failure and hand it to Copilot
         run: |
@@ -70,8 +71,13 @@ jobs:
           if gh api "repos/${GH_REPO}/issues/${issue}" --jq '.assignees[].login' | grep -qi copilot; then
             echo "Assigned issue #${issue} to Copilot."
           else
+            had_label=$(gh api "repos/${GH_REPO}/issues/${issue}" --jq '[.labels[].name] | index("copilot") != null')
             gh label create copilot --color 8250DF --description "Waiting for the Copilot coding agent" 2>/dev/null || true
             gh issue edit "${issue}" --add-label copilot
             echo "::warning::Copilot not assigned to #${issue} (token refused); labelled 'copilot'."
+            # One-click hand-off, once per issue: the owner assigns Copilot in the UI (their licence).
+            if [ "${had_label}" != "true" ]; then
+              gh issue comment "${issue}" --body "@${OWNER}: CI is failing on #${pr}. To let Copilot fix it, set **Assignees → Copilot** on this issue (Actions tokens can't start the Copilot agent)."
+            fi
           fi
           gh pr comment "${pr}" --body "CI failed; tracked in #${issue} for Copilot."
