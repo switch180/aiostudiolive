@@ -254,6 +254,32 @@ def decode_ms_faders(payload: bytes) -> dict[str, list[float]]:
     return out
 
 
+def decode_mute_bitmap(payload: bytes) -> dict[str, list[bool]]:
+    """Decode a console-wide mute snapshot to {type: [muted, ...]} (one flag per channel)."""
+    if len(payload) < 8 or payload[:4] != b"mt64":
+        raise ProtocolError("not an mt64 packet")
+    (count,) = struct.unpack_from("<H", payload, 6)
+    pos = 8
+    if len(payload) < pos + count + 1:
+        raise ProtocolError("mt64 truncated")
+    values = payload[pos : pos + count]
+    pos += count
+    groups = payload[pos]
+    pos += 1
+    out: dict[str, list[bool]] = {}
+    for _ in range(groups):
+        if len(payload) < pos + 6:
+            raise ProtocolError("mt64 section table truncated")
+        gtype, _tap, offset, n = struct.unpack_from("<BBHH", payload, pos)
+        pos += 6
+        if offset + n > count:
+            raise ProtocolError("mt64 section out of range")
+        name = MS_TYPES.get(gtype)
+        if name is not None and name not in out:  # first section per type holds the flags
+            out[name] = [v == 1 for v in values[offset : offset + n]]
+    return out
+
+
 SUBSCRIBE_DEFAULTS: dict[str, Any] = {
     "id": "Subscribe",
     "clientName": "UC-Surface",
