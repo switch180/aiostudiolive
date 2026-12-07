@@ -79,8 +79,9 @@ def upsert(issues: list[dict[str, object]], title: str, body: str) -> str:
     return url.rsplit("/", 1)[-1]
 
 
-def assign_copilot(number: str) -> None:
-    res = subprocess.run(
+def assign_copilot(number: str) -> bool:
+    """Assign the issue to the Copilot coding agent; verify by reading the assignees back."""
+    subprocess.run(
         [
             "gh",
             "api",
@@ -88,15 +89,29 @@ def assign_copilot(number: str) -> None:
             "POST",
             f"repos/{{owner}}/{{repo}}/issues/{number}/assignees",
             "-f",
-            "assignees[]=Copilot",
+            "assignees[]=copilot-swe-agent[bot]",
         ],
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
     )
-    if res.returncode or "opilot" not in res.stdout:
-        print(f"::warning::Could not assign Copilot to #{number}; assign it by hand.")
+    logins = gh("api", f"repos/{{owner}}/{{repo}}/issues/{number}", "--jq", ".assignees[].login")
+    if "copilot" in logins.lower():
+        return True
+    gh(
+        "label",
+        "create",
+        "copilot",
+        "--color",
+        "8250DF",
+        "--description",
+        "Waiting for the Copilot coding agent",
+        check=False,
+    )
+    gh("issue", "edit", number, "--add-label", "copilot", check=False)
+    print(f"::warning::Copilot not assigned to #{number} (token refused); labelled 'copilot'.")
+    return False
 
 
 def watched_commits(repo: str, branch: str, last: str | None, head_sha: str) -> list[str]:
@@ -133,7 +148,7 @@ def main() -> int:
             "--limit",
             "200",
             "--json",
-            "number,title,body,state",
+            "number,title,body,state,assignees",
         )
     )
     for repo, branch in WATCH:
@@ -147,6 +162,9 @@ def main() -> int:
         found = MARK.search(str(issue["body"] or "")) if issue else None
         last = found.group(1) if found else None
         if last == head_sha:
+            # Nothing new, but retry the hand-off if an open issue never reached Copilot.
+            if issue and issue["state"] == "OPEN" and not issue.get("assignees"):
+                assign_copilot(str(issue["number"]))
             continue
         shas = watched_commits(repo, branch, last, head_sha)
         if not shas:
