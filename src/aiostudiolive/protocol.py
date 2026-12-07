@@ -1,15 +1,4 @@
-"""UCNet wire protocol: packet framing and payload codecs.
-
-Frame layout (all little-endian)::
-
-    0   4  magic  b"UC\\x00\\x01"
-    4   2  length of everything after this field (code + c-bytes + payload)
-    6   2  ASCII message code, e.g. b"PV"
-    8   4  connection identity ("C-bytes")
-    12  n  payload
-
-Protocol knowledge credited to featherbear/presonus-studiolive-api (MIT).
-"""
+"""Packet framing and payload codecs used by the client (internal module)."""
 
 from __future__ import annotations
 

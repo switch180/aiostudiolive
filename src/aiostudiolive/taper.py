@@ -1,9 +1,4 @@
-"""Fader taper: convert between fader position (0..1) and dB.
-
-Piecewise-linear in dB through calibration points. Initial points come from
-measurements published in featherbear/presonus-studiolive-api PR #64; they are
-re-checked against a StudioLive 24R (see docs/protocol.md).
-"""
+"""Convert between fader position (0..1) and dB."""
 
 from __future__ import annotations
 

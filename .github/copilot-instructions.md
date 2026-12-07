@@ -15,5 +15,8 @@ aiostudiolive is an asyncio, stdlib-only Python client for PreSonus StudioLive S
 - **Workflows:** every action pinned to a full commit SHA with a version comment; `permissions: {}` at the top with least privilege per job; `persist-credentials: false` on checkout; never check out or run pull-request code in `workflow_run` / `pull_request_target` jobs. PyPI publishing happens only from `release.yml` in the `pypi` environment.
 - **Versions come from git tags** (hatch-vcs). Don't hard-code a version, and don't commit to `main` from workflows.
 
+## No protocol specs in this repository
+Don't publish wire-format or API specifications in this repository: no protocol docs pages, frame or field tables, message-code lists, or reverse-engineering notes in docs, docstrings, the README or PR descriptions. Code may implement the protocol; documentation covers how to *use* the library.
+
 ## Porting from upstream
 The TypeScript reference is featherbear/presonus-studiolive-api (MIT). Port behaviour and protocol knowledge, not code style, and credit the source commit in the PR description. Don't copy code from repositories without a license.

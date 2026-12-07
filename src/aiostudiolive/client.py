@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import protocol as p
+from .meters import MeterFrame, MeterProtocol
 from .state import State
 from .taper import db_to_position, position_to_db
 
@@ -70,6 +71,8 @@ class StudioLiveClient:
         self._change_cbs: list[ChangeCallback] = []
         self._conn_cbs: list[ConnectionCallback] = []
         self._json_cbs: list[Callable[[dict[str, Any]], None]] = []
+        self._meter_transport: asyncio.DatagramTransport | None = None
+        self._meter_cb: Callable[[MeterFrame], None] | None = None
 
     # ---------------------------------------------------------------- events
     def on_change(self, cb: ChangeCallback) -> Callable[[], None]:
@@ -122,11 +125,14 @@ class StudioLiveClient:
         await self._send("JM", p.encode_json(sub))
         await self._synced.wait()
         self._spawn(self._keepalive_loop())
+        if self._meter_transport is not None:
+            await self._send_meter_port()
         self._set_connected(True)
 
     async def close(self) -> None:
         """Unsubscribe and stop; disables auto-reconnect."""
         self._closing = True
+        self._close_meters()
         if self._writer and not self._writer.is_closing():
             with contextlib.suppress(Exception):
                 await self._send("JM", p.encode_json({"id": "Unsubscribe"}))
@@ -380,6 +386,47 @@ class StudioLiveClient:
         data = json.loads(raw.decode("utf-8", "replace"))
         files = data.get("files", []) if isinstance(data, dict) else []
         return [f for f in files if isinstance(f, dict)]
+
+    # --------------------------------------------------------------- meters
+    async def subscribe_meters(
+        self, callback: Callable[[MeterFrame], None], local_port: int = 0
+    ) -> int:
+        """Stream live meters (~20 Hz per stream) to ``callback``; returns the UDP port.
+
+        Re-registers automatically after a reconnect. Call :meth:`unsubscribe_meters` to stop.
+        """
+        self._close_meters()
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            lambda: MeterProtocol(self.host, self._dispatch_meter),
+            local_addr=("0.0.0.0", local_port),  # noqa: S104 - console sends to our address
+        )
+        self._meter_transport = transport
+        self._meter_cb = callback
+        await self._send_meter_port()
+        return int(transport.get_extra_info("sockname")[1])
+
+    async def unsubscribe_meters(self) -> None:
+        self._close_meters()
+
+    def _close_meters(self) -> None:
+        if self._meter_transport is not None:
+            self._meter_transport.close()
+        self._meter_transport = None
+        self._meter_cb = None
+
+    async def _send_meter_port(self) -> None:
+        if self._meter_transport is None:
+            return
+        port = int(self._meter_transport.get_extra_info("sockname")[1])
+        await self._send("UM", struct.pack("<H", port), p.METER_CBYTES)
+
+    def _dispatch_meter(self, frame: MeterFrame) -> None:
+        if self._meter_cb is not None:
+            try:
+                self._meter_cb(frame)
+            except Exception:
+                _LOGGER.exception("meter callback failed")
 
     # ------------------------------------------------------------ metadata
     @property

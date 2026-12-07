@@ -21,7 +21,6 @@ nav:
   - Home: index.md
   - Quickstart: quickstart.md
   - Concepts: concepts.md
-  - Protocol notes: protocol.md
   - API reference: api.md
   - Testing: testing.md
   - Changelog: changelog.md

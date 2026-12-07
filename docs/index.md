@@ -12,6 +12,5 @@ pip install aiostudiolive
 
 !!! note
     Not affiliated with or endorsed by PreSonus Audio Electronics or Fender.
-    The protocol knowledge comes from
-    [featherbear/presonus-studiolive-api](https://github.com/featherbear/presonus-studiolive-api)
-    and its contributors. Behaviour is verified against a StudioLive 24R running firmware 3.4.
+    Builds on [featherbear/presonus-studiolive-api](https://github.com/featherbear/presonus-studiolive-api)
+    (MIT). Tested with a StudioLive 24R running firmware 3.4.

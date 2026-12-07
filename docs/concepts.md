@@ -35,18 +35,9 @@ Preamp gain only takes effect when the input source is analog (`inputsrc` = 0). 
 
 When `aux/ch5/link` is set, aux 5 and 6 behave as one stereo bus: the console applies a write to either side to both and echoes both. The client doesn't need to write both sides.
 
-## Fader taper
+## Fader levels in dB
 
-Fader positions are not linear in dB. `aiostudiolive.taper` uses a piecewise-linear curve. Unity gain (0 dB) is position 0.7466, which is where a 24R reports its main fader at 0 dB.
-
-| Position | dB |
-|---|---|
-| 0.0 | −84 (−∞) |
-| 0.06 | −60 |
-| 0.146 | −40 |
-| 0.492 | −10 |
-| 0.7466 | 0 |
-| 1.0 | +10 |
+`set_volume_db`, `get_volume_db` and `step_volume_db` convert between dB and fader position for you (−84 dB is the bottom of the fader, +10 dB the top). `aiostudiolive.taper` exposes the conversion functions.
 
 ## Access code
 

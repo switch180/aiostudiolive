@@ -1,14 +1,10 @@
-"""In-process fake StudioLive console for tests (no hardware needed).
-
-Implements enough of UCNet for client tests: Subscribe -> SubscriptionReply +
-ZB state, KA/FR keepalive replies, PV/PS echo to every client (mirroring
-linked stereo pairs like the real console), MS fader echoes and FR List.
-"""
+"""In-process fake StudioLive console for tests (no hardware needed)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import struct
 import zlib
 from typing import Any
@@ -113,6 +109,7 @@ class FakeMixer:
             "presets/proj/proj1.proj": [{"name": "scene1.scn", "title": "Scene 1"}],
         }
         self.silent = False  # stop answering (liveness tests)
+        self.meter_targets: set[tuple[str, int]] = set()
         self._server: asyncio.Server | None = None
         self.port = 0
 
@@ -177,6 +174,10 @@ class FakeMixer:
         elif pkt.code == "PV":
             key, value, _ = p.decode_pv(pkt.payload)
             await self.apply(key, value, exclude=None)
+        elif pkt.code == "UM" and len(pkt.payload) >= 2:
+            (port,) = struct.unpack_from("<H", pkt.payload)
+            peer = writer.get_extra_info("peername")
+            self.meter_targets.add((str(peer[0]), port))
         elif pkt.code == "PS":
             key, svalue = p.decode_ps(pkt.payload)
             self.values[key] = svalue
@@ -217,3 +218,17 @@ class FakeMixer:
         payload += struct.pack(f"<{len(positions)}H", *positions)
         payload += b"\x01" + struct.pack("<BBHH", MS_CODES[kind], 0, 0, len(positions))
         await self.broadcast("MS", payload)
+
+    def send_meters(self, levels: list[int], stream: str = "levl") -> None:
+        """Send one meter frame (input channels, two taps) to every subscribed client."""
+        n = len(levels)
+        payload = stream.encode() + b"\0\0" + struct.pack("<H", 2 * n)
+        payload += struct.pack(f"<{2 * n}H", *levels, *levels)
+        payload += b"" + struct.pack("<BBHH", 0, 0, 0, n) + struct.pack("<BBHH", 0, 6, n, n)
+        data = p.build("MS", payload, p.METER_CBYTES)
+        for host, port in self.meter_targets:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.sendto(data, (host, port))
+            finally:
+                sock.close()

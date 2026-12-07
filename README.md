@@ -43,7 +43,7 @@ Full docs: https://switch180.github.io/aiostudiolive/
 
 ## Credits
 
-The protocol reverse-engineering comes from [featherbear/presonus-studiolive-api](https://github.com/featherbear/presonus-studiolive-api) (MIT) and fixes from its forks: sandinak, BHMSD-bdailey, duncte123 and JoelLogan. This is an independent Python implementation. Behavior was verified against a StudioLive 24R running firmware 3.4.
+Builds on [featherbear/presonus-studiolive-api](https://github.com/featherbear/presonus-studiolive-api) (MIT) and fixes from its forks: sandinak, BHMSD-bdailey, duncte123 and JoelLogan. This is an independent Python implementation, tested with a StudioLive 24R running firmware 3.4.
 
 ## License
 
