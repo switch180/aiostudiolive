@@ -1,6 +1,6 @@
 # Testing with the fake mixer
 
-`aiostudiolive.testing.FakeMixer` is an in-process console simulator. It answers Subscribe with a state tree, echoes writes to every client, mirrors linked aux pairs, sends `MS` fader echoes, and serves file lists. Downstream projects such as the Home Assistant integration use it in their tests.
+`aiostudiolive.testing.FakeMixer` is an in-process console simulator. It sends its state when a client connects, echoes writes to every client, mirrors linked channel pairs, reports fader positions back the way a console does, and serves file lists. Downstream projects such as the Home Assistant integration use it in their tests.
 
 ```python
 from aiostudiolive import StudioLiveClient
