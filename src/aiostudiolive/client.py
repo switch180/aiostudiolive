@@ -22,6 +22,11 @@ _LOGGER = logging.getLogger(__name__)
 ChangeCallback = Callable[[str, Any], None]
 ConnectionCallback = Callable[[bool], None]
 
+SOLO_KINDS = frozenset(
+    {"line", "return", "fxreturn", "aux", "sub", "filtergroup", "autofiltergroup"}
+)
+MUTE_GROUPS = 8
+
 KEEPALIVE_INTERVAL = 1.0
 LIVENESS_TIMEOUT = 5.0
 CONNECT_TIMEOUT = 15.0
@@ -334,6 +339,42 @@ class StudioLiveClient:
 
     def is_muted(self, channel: str) -> bool:
         return bool(self.get_float(f"{channel}/mute"))
+
+    # solo ------------------------------------------------------------------
+    async def set_solo(self, channel: str, soloed: bool) -> None:
+        """Solo a channel or bus, e.g. ``set_solo("line/ch3", True)``.
+
+        Raises ValueError for channel kinds without solo (main, FX buses, talkback).
+        """
+        kind = channel.split("/", 1)[0]
+        if kind not in SOLO_KINDS:
+            raise ValueError(f"{kind} channels have no solo")
+        await self.set_value(f"{channel}/solo", 1.0 if soloed else 0.0)
+
+    async def toggle_solo(self, channel: str) -> None:
+        await self.set_solo(channel, not self.is_soloed(channel))
+
+    def is_soloed(self, channel: str) -> bool:
+        return bool(self.get_float(f"{channel}/solo"))
+
+    @property
+    def any_solo(self) -> bool:
+        """True while any channel on the console is soloed."""
+        return bool(self.get_float("mastersection/anysolo"))
+
+    # mute groups -------------------------------------------------------------
+    async def set_mute_group(self, group: int, active: bool) -> None:
+        """Turn mute group ``group`` (1-8) on or off."""
+        if not 1 <= group <= MUTE_GROUPS:
+            raise ValueError(f"mute group must be 1-{MUTE_GROUPS}")
+        await self.set_value(f"mutegroup/mutegroup{group}", 1.0 if active else 0.0)
+
+    def is_mute_group_active(self, group: int) -> bool:
+        return bool(self.get_float(f"mutegroup/mutegroup{group}"))
+
+    def mute_group_name(self, group: int) -> str:
+        name = self.get(f"mutegroup/mutegroup{group}username")
+        return name.strip() if isinstance(name, str) and name.strip() else f"Mute group {group}"
 
     async def set_volume(self, channel: str, position: float) -> None:
         """Set a fader position (0..1) on ``<channel>/volume``."""

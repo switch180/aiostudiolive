@@ -33,7 +33,9 @@ def ubjson_encode(value: Any) -> bytes:
             return b"U" + struct.pack(">B", value)
         if -32768 <= value < 32768:
             return b"I" + struct.pack(">h", value)
-        return b"l" + struct.pack(">i", value)
+        if -(2**31) <= value < 2**31:
+            return b"l" + struct.pack(">i", value)
+        return b"L" + struct.pack(">q", value)
     if isinstance(value, float):
         return b"d" + struct.pack(">f", value)
     if isinstance(value, str):
@@ -192,14 +194,35 @@ class FakeMixer:
             hdr = rid + struct.pack("<HHH4sH", 0, 0, len(data), b"\x00" * 4, len(data))
             await self._send(writer, "FD", hdr + data)
 
+    @classmethod
+    def from_state(cls, tree: dict[str, Any], **kwargs: Any) -> FakeMixer:
+        """Build a fake console from a decoded state tree (e.g. a recorded fixture)."""
+        from .state import State  # noqa: PLC0415 - avoid a cycle at import time
+
+        st = State()
+        st.load_tree(tree)
+        return cls(dict(st.values), **kwargs)
+
+    def _partner(self, kind: str, chan: str) -> str | None:
+        if not chan.startswith("ch") or not chan[2:].isdigit():
+            return None
+        if not self.values.get(f"{kind}/{chan}/link"):
+            return None
+        n = int(chan[2:])
+        return f"ch{n + 1 if n % 2 else n - 1}"
+
     async def apply(self, key: str, value: float, exclude: asyncio.StreamWriter | None) -> None:
-        """Apply a change as the console would, echoing to every client."""
+        """Apply a change as the console would, echoing to every client.
+
+        Linked odd/even channel pairs of any kind follow each other. Solo changes also update
+        the console-wide solo indicator.
+        """
         keys = [key]
         parts = key.split("/")
-        if len(parts) == 3 and parts[0] == "aux" and self.values.get(f"aux/{parts[1]}/link"):
-            n = int(parts[1][2:])
-            partner = n + 1 if n % 2 else n - 1
-            keys.append(f"aux/ch{partner}/{parts[2]}")
+        if len(parts) == 3:
+            partner = self._partner(parts[0], parts[1])
+            if partner:
+                keys.append(f"{parts[0]}/{partner}/{parts[2]}")
         for k in keys:
             self.values[k] = float(value)
             kp = k.split("/")
@@ -207,6 +230,15 @@ class FakeMixer:
                 await self._broadcast_faders(kp[0])
             else:
                 await self.broadcast("PV", p.encode_pv(k, value))
+        if parts[-1] == "solo":
+            soloed = any(
+                isinstance(v, float) and v > 0
+                for k, v in self.values.items()
+                if k.endswith("/solo")
+            )
+            flag = 1.0 if soloed else 0.0
+            self.values["mastersection/anysolo"] = flag
+            await self.broadcast("PV", p.encode_pv("mastersection/anysolo", flag, b"\x01\x00"))
 
     async def _broadcast_faders(self, kind: str) -> None:
         n = 1
@@ -222,10 +254,19 @@ class FakeMixer:
     def send_meters(self, levels: list[int], stream: str = "levl") -> None:
         """Send one meter frame (input channels, two taps) to every subscribed client."""
         n = len(levels)
-        payload = stream.encode() + b"\0\0" + struct.pack("<H", 2 * n)
+        payload = stream.encode() + b"\x00\x00" + struct.pack("<H", 2 * n)
         payload += struct.pack(f"<{2 * n}H", *levels, *levels)
-        payload += b"" + struct.pack("<BBHH", 0, 0, 0, n) + struct.pack("<BBHH", 0, 6, n, n)
+        payload += b"\x02" + struct.pack("<BBHH", 0, 0, 0, n) + struct.pack("<BBHH", 0, 6, n, n)
         data = p.build("MS", payload, p.METER_CBYTES)
+        for host, port in self.meter_targets:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.sendto(data, (host, port))
+            finally:
+                sock.close()
+
+    def send_datagram(self, data: bytes) -> None:
+        """Send raw bytes (e.g. a recorded meter datagram) to every meter subscriber."""
         for host, port in self.meter_targets:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             try:
