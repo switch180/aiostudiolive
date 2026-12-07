@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from aiostudiolive import MeterSmoother, WriteCoalescer
+from aiostudiolive import MeterSmoother, UndeliveredWritesError, WriteCoalescer
 
 
 def test_instant_attack_and_linear_release() -> None:
@@ -73,3 +73,37 @@ async def test_coalescer_keys_are_independent_and_close() -> None:
     assert sent.count("a") == 1  # pending value dropped on close
     with pytest.raises(ValueError, match="positive"):
         WriteCoalescer(send, max_rate_hz=0)
+
+
+def test_empty_and_partial_updates_keep_per_path_release() -> None:
+    s = MeterSmoother(release_db_per_s=20, peak_hold_s=0, max_rate_hz=None)
+    s.update({"a": -10.0, "b": -10.0}, 0.0)
+    assert s.update({}, 0.25) is None  # e.g. a frame with no levels: no effect
+    s.update({"a": -80.0}, 0.5)  # only "a" updated at 0.5 s
+    out = s.update({"b": -80.0}, 1.0)  # "b" has its own 1.0 s of release
+    assert out is not None
+    assert out["a"][0] == -20.0  # 0.5 s x 20 dB/s, not consumed by the empty update
+    assert out["b"][0] == -30.0  # 1.0 s x 20 dB/s
+
+
+async def test_coalescer_reports_and_retries_failed_sends() -> None:
+    calls: list[float] = []
+    fail = True
+
+    async def send(key: object, value: object) -> None:
+        calls.append(float(value))  # type: ignore[arg-type]
+        if fail:
+            raise ConnectionError("console offline")
+
+    c = WriteCoalescer(send, max_rate_hz=1000)
+    c.submit("main/ch1/volume", 0.5)
+    c.submit("main/ch1/volume", 0.6)
+    with pytest.raises(UndeliveredWritesError) as info:
+        await c.flush()
+    assert info.value.keys == ["main/ch1/volume"]  # newest value still pending
+    assert isinstance(info.value.errors[0], ConnectionError)
+    fail = False
+    c.submit("main/ch1/volume", 0.7)  # a new submit retries with the newest value
+    await c.flush()  # no error now
+    assert calls[-1] == 0.7
+    assert c.pending_keys == []

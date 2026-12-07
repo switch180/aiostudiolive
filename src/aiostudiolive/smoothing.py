@@ -23,6 +23,16 @@ class _Ballistics:
     level: float
     peak: float
     peak_at: float
+    updated_at: float
+
+
+class UndeliveredWritesError(Exception):
+    """Raised by :meth:`WriteCoalescer.flush` when sends failed; ``keys`` were not delivered."""
+
+    def __init__(self, keys: list[Hashable], errors: list[BaseException]) -> None:
+        super().__init__(f"{len(keys)} value(s) not delivered: {errors[0]!r}")
+        self.keys = keys
+        self.errors = errors
 
 
 class MeterSmoother:
@@ -51,20 +61,23 @@ class MeterSmoother:
         self.resolution = resolution_db
         self.interval = 0.0 if not max_rate_hz else 1.0 / max_rate_hz
         self._state: dict[str, _Ballistics] = {}
-        self._last_time: float | None = None
         self._last_emit: float | None = None
 
     def update(
         self, levels: Mapping[str, float], now: float
     ) -> dict[str, tuple[float, float]] | None:
-        dt = 0.0 if self._last_time is None else max(0.0, now - self._last_time)
-        self._last_time = now
+        """Feed levels; empty updates (e.g. frames with no levels) change nothing."""
+        if not levels:
+            return None
         for path, raw in levels.items():
             db = max(self.floor, raw)
             st = self._state.get(path)
             if st is None:
-                self._state[path] = _Ballistics(db, db, now)
+                self._state[path] = _Ballistics(db, db, now, now)
                 continue
+            # elapsed time is tracked per path, so partial updates don't steal release time
+            dt = max(0.0, now - st.updated_at)
+            st.updated_at = now
             # instant attack, linear-in-dB release
             st.level = db if db >= st.level else max(db, st.level - self.release * dt)
             if db >= st.peak or now - st.peak_at > self.hold:
@@ -87,6 +100,9 @@ class WriteCoalescer:
 
     ``submit(key, value)`` never blocks. The first value for a key is sent at once; values that
     arrive within the interval replace each other and the newest is sent when it ends.
+
+    If a send fails, the key's newest value stays pending (a later ``submit`` for that key
+    retries it) and :meth:`flush` raises :class:`UndeliveredWritesError`.
     """
 
     def __init__(
@@ -100,6 +116,7 @@ class WriteCoalescer:
         self._interval = 1.0 / max_rate_hz
         self._pending: dict[Hashable, Any] = {}
         self._tasks: dict[Hashable, asyncio.Task[None]] = {}
+        self._errors: list[BaseException] = []
         self.sent = 0
 
     def submit(self, key: Hashable, value: Any) -> None:
@@ -110,17 +127,33 @@ class WriteCoalescer:
     async def _run(self, key: Hashable) -> None:
         try:
             while key in self._pending:
-                value = self._pending.pop(key)
-                await self._send(key, value)
+                value = self._pending[key]
+                try:
+                    await self._send(key, value)
+                except Exception as err:  # reported through flush()
+                    self._errors.append(err)
+                    return  # newest value stays pending for a retry
+                if self._pending.get(key) is value:
+                    del self._pending[key]
                 self.sent += 1
                 await asyncio.sleep(self._interval)
         finally:
             self._tasks.pop(key, None)
 
+    @property
+    def pending_keys(self) -> list[Hashable]:
+        return list(self._pending)
+
     async def flush(self) -> None:
-        """Wait until every pending value has been sent."""
+        """Wait until every pending value has been sent.
+
+        Raises :class:`UndeliveredWritesError` if any send failed since the last flush.
+        """
         while self._tasks:
             await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+        if self._errors:
+            errors, self._errors = self._errors, []
+            raise UndeliveredWritesError(self.pending_keys, errors)
 
     async def close(self) -> None:
         for task in list(self._tasks.values()):
