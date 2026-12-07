@@ -37,6 +37,8 @@ print(mixer.mute_group_name(1))
 ## Meters
 
 ```python
+import time
+
 from aiostudiolive import MeterSmoother, MeterTracker
 
 tracker = MeterTracker()  # bounded per-path peaks
@@ -45,7 +47,7 @@ smoother = MeterSmoother()  # display ballistics, at most 20 updates/s
 
 def on_meter(frame):
     tracker.feed(frame)
-    view = smoother.update(frame.by_path(), loop.time())
+    view = smoother.update(frame.by_path(), time.monotonic())
     if view:
         ...  # push {path: (level_db, peak_db)} to a UI
 
