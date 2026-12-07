@@ -1,0 +1,25 @@
+# Dependency updates. Merged update PRs (label "dependencies") trigger an automatic minor release
+# (see workflows/release.yml); failing ones are handed to Copilot (workflows/copilot-maintain.yml).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    labels: [dependencies, github-actions]
+    groups:
+      actions:
+        patterns: ["*"]
+    cooldown:
+      default-days: 3
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: daily
+    labels: [dependencies, python]
+    groups:
+      dev-tools:
+        patterns: ["*"]
+    cooldown:
+      default-days: 3

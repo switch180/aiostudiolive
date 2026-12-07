@@ -1,0 +1,171 @@
+name: Release
+
+# One workflow for every release, so PyPI trusted publishing (bound to this file name and the
+# "pypi" environment) always sees the same workflow:
+#   * pushing a v* tag releases that tag;
+#   * a merged dependency pull request (Dependabot, label "dependencies") on main gets the
+#     next minor version tagged here, then released by the same run. A tag pushed with
+#     GITHUB_TOKEN would not start another workflow, so the jobs below take the tag as input.
+# Versions come from tags (hatch-vcs); nothing is committed to main by this workflow.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)release, e.g. v0.2.0
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Decide what to release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the auto-release tag
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.decide.outputs.tag }}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT}" = "workflow_dispatch" ]; then
+            tag="${INPUT_TAG}"
+          elif [ "${REF_TYPE}" = "tag" ]; then
+            tag="${REF_NAME}"
+          else
+            # Branch push: only a merged dependency PR from Dependabot triggers an automatic release.
+            pr=$(gh api "repos/${GH_REPO}/commits/${SHA}/pulls" --jq '[.[] | select(.merged_at != null)][0]')
+            author=$(jq -r '.user.login // ""' <<<"${pr:-null}")
+            labels=$(jq -r '[.labels[]?.name] | join(",")' <<<"${pr:-null}")
+            if [ "${author}" != "dependabot[bot]" ] || [[ ",${labels}," != *",dependencies,"* ]]; then
+              echo "Not a merged dependency PR; nothing to release."
+              exit 0
+            fi
+            last=$(gh api "repos/${GH_REPO}/tags" --paginate --jq '.[].name' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)
+            if [ -z "${last}" ]; then
+              echo "No stable tag yet; cut the first release by hand."
+              exit 0
+            fi
+            IFS=. read -r major minor _ <<<"${last#v}"
+            tag="v${major}.$((minor + 1)).0"
+            gh api "repos/${GH_REPO}/git/refs" -f ref="refs/tags/${tag}" -f sha="${SHA}" >/dev/null
+            echo "Tagged ${tag} at ${SHA} after dependency PR merge."
+          fi
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+((a|b|rc)[0-9]+)?$ ]]; then
+            echo "::error::Refusing to release malformed tag '${tag}'"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install build twine -e ".[test]"
+      - run: pytest -q
+      - run: python -m build
+      - run: twine check --strict dist/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    name: Publish to PyPI
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/aiostudiolive/
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: GitHub Release
+    needs: [plan, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          pre=()
+          [[ "${TAG}" =~ (a|b|rc)[0-9]+$ ]] && pre=(--prerelease)
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" dist/* --verify-tag --generate-notes "${pre[@]}"
+          fi
+
+  docs:
+    name: Publish docs
+    needs: [plan, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -e ".[docs]"
+      - run: mkdocs build --strict
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site/
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

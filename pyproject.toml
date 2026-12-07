@@ -1,0 +1,73 @@
+[build-system]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.5"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aiostudiolive"
+dynamic = ["version"]
+description = "Asyncio client for PreSonus StudioLive Series III mixers (UCNet protocol)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "switch180" }]
+requires-python = ">=3.13"
+dependencies = []
+keywords = ["presonus", "studiolive", "ucnet", "mixer", "asyncio", "home-assistant"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: AsyncIO",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Home Automation",
+  "Topic :: Multimedia :: Sound/Audio :: Mixers",
+  "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/switch180/aiostudiolive"
+Documentation = "https://switch180.github.io/aiostudiolive/"
+Issues = "https://github.com/switch180/aiostudiolive/issues"
+Changelog = "https://github.com/switch180/aiostudiolive/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "pytest-cov==7.1.0"]
+lint = ["ruff==0.17.6", "mypy==2.4.1"]
+docs = ["mkdocs-material==9.8.2", "mkdocstrings==1.0.8", "mkdocstrings-python==2.0.11"]
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+local_scheme = "no-local-version"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/aiostudiolive/_version.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "tests", "LICENSE", "README.md", "CHANGELOG.md"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "SIM", "ASYNC", "RUF", "PL", "PT", "C4", "PIE", "RET"]
+ignore = ["ASYNC109", "PLR2004", "PLR0913", "PLR0912", "PLR0911", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "PLR", "SLF001", "ASYNC110"]
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+files = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = ["live: talks to a real console (set STUDIOLIVE_HOST)"]
+addopts = "-m 'not live'"

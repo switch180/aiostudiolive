@@ -1,0 +1,47 @@
+site_name: aiostudiolive
+site_description: Asyncio Python client for PreSonus StudioLive Series III mixers
+site_url: https://switch180.github.io/aiostudiolive/
+repo_url: https://github.com/switch180/aiostudiolive
+repo_name: switch180/aiostudiolive
+edit_uri: edit/main/docs/
+copyright: MIT licensed. Not affiliated with PreSonus or Fender.
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: {icon: material/brightness-4, name: Light mode}
+  features: [navigation.sections, content.code.copy, search.suggest]
+
+nav:
+  - Home: index.md
+  - Quickstart: quickstart.md
+  - Concepts: concepts.md
+  - Protocol notes: protocol.md
+  - API reference: api.md
+  - Testing: testing.md
+  - Changelog: changelog.md
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [src]
+          options:
+            show_source: false
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.snippets

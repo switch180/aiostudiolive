@@ -1,0 +1,66 @@
+name: Copilot maintenance
+
+# Keeps dependency and Copilot pull requests moving without anyone merging them:
+# when CI fails on a Dependabot or Copilot PR, open (or update) an issue describing the failure
+# and assign it to the Copilot coding agent, which pushes a fix in its own PR. Never merges.
+# Runs on workflow_run in the base repository: it reads the API only and never checks out or
+# runs code from the pull request.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  handoff:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.event == 'pull_request'
+      && (github.event.workflow_run.actor.login == 'dependabot[bot]'
+          || github.event.workflow_run.actor.login == 'Copilot'
+          || github.event.workflow_run.actor.login == 'copilot-swe-agent[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      ACTOR: ${{ github.event.workflow_run.actor.login }}
+    steps:
+      - name: Describe the failure and hand it to Copilot
+        run: |
+          set -euo pipefail
+          pr=$(gh pr list --state open --json number,headRefName,url \
+                 --jq "[.[] | select(.headRefName == env.HEAD_BRANCH)][0].number // empty")
+          if [ -z "${pr}" ]; then echo "No open PR for ${HEAD_BRANCH}"; exit 0; fi
+          failed=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" \
+                     --jq '[.jobs[] | select(.conclusion == "failure") | "- " + .name + ": " + .html_url] | join("\n")')
+          title="CI failing on #${pr} (${HEAD_BRANCH})"
+          body=$(printf '%s\n\n%s\n\n%s\n%s\n\n%s\n' \
+            "CI failed on #${pr} (opened by ${ACTOR}) at ${HEAD_SHA:0:7}: ${RUN_URL}" \
+            "Failed jobs:" "${failed}" "" \
+            "@copilot: make CI pass for #${pr}. Push the fix to that PR's branch if you can, otherwise open a PR against main that unblocks it. Follow .github/copilot-instructions.md. Do not merge anything.")
+          existing=$(gh issue list --state open --label ci-failure --search "in:title \"#${pr} \"" --json number --jq '.[0].number // empty')
+          gh label create ci-failure --color B60205 --description "CI failure handed to Copilot" 2>/dev/null || true
+          if [ -n "${existing}" ]; then
+            gh issue comment "${existing}" --body "${body}"
+            issue="${existing}"
+          else
+            issue=$(gh issue create --title "${title}" --label ci-failure --body "${body}" | grep -oE '[0-9]+$')
+          fi
+          if out=$(gh api -X POST "repos/${GH_REPO}/issues/${issue}/assignees" -f 'assignees[]=Copilot' 2>&1) \
+             && jq -e '.assignees | map(.login) | any(test("[Cc]opilot"))' <<<"${out}" >/dev/null; then
+            echo "Assigned issue #${issue} to Copilot."
+          else
+            echo "::warning::Could not assign Copilot to #${issue}; assign it by hand. (${out:0:200})"
+          fi
+          gh pr comment "${pr}" --body "CI failed; tracked in #${issue} for Copilot."
