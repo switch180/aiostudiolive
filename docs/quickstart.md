@@ -34,6 +34,61 @@ await mixer.set_mute_group(1, True)
 print(mixer.mute_group_name(1))
 ```
 
+## DCA groups
+
+```python
+dca = mixer.dca(3)  # DCA groups 1-24 work with the volume, mute and solo methods
+await mixer.set_volume_db(dca, -6.0)
+await mixer.set_mute(dca, True)
+print(mixer.dca_name(3))
+```
+
+When the console mutes or unmutes everything at once, `is_muted()` follows for every channel.
+
+## Routing and Fat Channel
+
+```python
+await mixer.set_main_assign("line/ch3", False)  # take it out of the main mix
+await mixer.set_subgroup_assign("line/ch3", "A", True)  # subgroups A-D
+
+await mixer.set_fat_channel("line/ch3", "comp", True)  # "gate", "comp", "eq", "limiter"
+await mixer.set_high_pass_hz("line/ch3", 80)  # None switches the filter off
+print(mixer.get_pan("line/ch3"), mixer.get_send_pan("line/ch3", 5))  # 0 left .. 1 right
+```
+
+Methods raise `ValueError` for blocks or routes a channel doesn't have (buses have no gate, and only inputs and returns route to main and subgroups).
+
+## Master section and SD recorder
+
+```python
+await mixer.set_solo_level(0.5)  # 0..1 position
+print(mixer.get_monitor_level(), mixer.talkback_on)
+print(mixer.recorder_status, mixer.is_recording, mixer.recorder_warnings)
+```
+
+## Scenes
+
+```python
+projects = await mixer.list_files("presets/proj")
+scenes = await mixer.list_scenes("01.Show.proj")  # empty slots are listed too
+file = await mixer.store_scene("01.Show.proj", "Late set")  # first empty slot
+await mixer.recall_scene("01.Show.proj", "02.Late set.scn")
+print(mixer.loaded_project, mixer.loaded_scene)
+```
+
+Recalling a scene changes the whole console. `store_scene` only uses empty slots; it refuses a slot that holds a scene.
+
+## Connection health and firmware
+
+```python
+rtt = await mixer.ping()  # seconds; raises TimeoutError if the console doesn't answer
+print(mixer.connection_state, mixer.last_disconnect_reason, mixer.reconnect_attempts)
+print(mixer.connected_since, mixer.last_rx, mixer.seconds_since_traffic, mixer.last_rtt)
+print(mixer.firmware, mixer.firmware_date, mixer.firmware_version_tuple >= (3, 4))
+```
+
+Poll `ping()` gently (every 30 s or more); the other values cost nothing to read. `last_disconnect_reason` is a `DisconnectReason`: `no_reply`, `refused`, `unreachable` or `closed_by_peer`.
+
 ## Meters
 
 ```python
@@ -72,6 +127,7 @@ Consoles broadcast on UDP 47809 every few seconds. On a PC that also runs Univer
 ## Connection lifecycle
 
 - `connect()` raises `CannotConnect` if the console doesn't answer within 15 s.
-- Once connected, the client sends a keepalive every second. If nothing arrives for 5 s, it reconnects with exponential backoff (2 s up to 30 s).
+- Once connected, the client sends a keepalive every second. If nothing arrives for 5 s, it reconnects with exponential backoff (2 s up to 30 s). A console that accepts the connection but never sends its state counts as a failed attempt, and the backoff keeps growing.
+- Logging: retries are logged at DEBUG, the first failed reconnect once at WARNING, and recovery at INFO (with the outage length and number of attempts).
 - `on_connection(cb)` reports connection changes.
 - `close()` unsubscribes and stops reconnecting.

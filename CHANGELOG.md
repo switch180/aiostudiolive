@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- DCA groups 1-24: `dca(n)` gives the channel id for the existing volume, mute and solo methods; `dca_name(n)`.
+- Channel mute state stays current when the console mutes or unmutes everything at once.
+- Fat Channel: `set_fat_channel` / `is_fat_channel_on` for gate, compressor, EQ and limiter; high-pass filter by position (`set_high_pass`) or in Hz (`set_high_pass_hz`, `get_high_pass_hz`; the lowest cutoff never switches the filter off).
+- Routing: `set_main_assign` / `is_main_assigned` and `set_subgroup_assign` / `is_subgroup_assigned` (subgroups A-D).
+- Read-only: `get_pan`, `get_send_pan`, `get_monitor_level`, `talkback_on`, and the SD recorder's status, record and remaining time, `is_recording` and `recorder_warnings`.
+- Solo level: `set_solo_level` / `get_solo_level`.
+- Scenes: `store_scene` (empty slots only; waits for the console's confirmation), `recall_scene` (checks the scene exists), `list_scenes`, `loaded_project`, `loaded_scene`. Project and scene names are checked to be plain file names.
+- Connection: one reconnect loop with continuous backoff, also when the console accepts connections but never sends its state. New `connection_state`, `connected_since`, `disconnected_since`, `last_rx`, `reconnect_attempts` and `last_disconnect_reason` (`DisconnectReason`). Quieter logging: DEBUG per retry, one WARNING for the first failed reconnect, INFO on recovery.
+- Connection health: `ping()` round-trip time, `last_rtt`, `seconds_since_traffic` (attempts that receive nothing don't count as traffic).
+- Firmware: `firmware_date` and `firmware_version_tuple` (for comparing versions).
+- `FakeMixer`: DCA, routing, Fat Channel, master section and recorder values; scene storing, console-wide mute and recorder state behave like a 24R; `send_raw()` replays recordings; `no_sync` simulates a console that never sends its state. The default scene file list is unchanged.
+
 ## 0.2.0 (2026-12-07)
 
 - Solo: `set_solo`, `toggle_solo`, `is_soloed` and the console-wide `any_solo` indicator. Raises `ValueError` for channel kinds without solo (main, FX buses, talkback).

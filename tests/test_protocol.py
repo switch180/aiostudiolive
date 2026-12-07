@@ -138,3 +138,18 @@ def test_unknown_fader_group_skipped() -> None:
     payload = b"fdrs\x00\x00" + struct.pack("<H", 1) + struct.pack("<H", 1)
     payload += b"\x01" + struct.pack("<BBHH", 99, 0, 0, 1)
     assert p.decode_ms_faders(payload) == {}
+
+
+def test_mute_bitmap_rejects_malformed() -> None:
+    good = b"mt64" + bytes(2) + struct.pack("<H", 2) + b"\x01\x00" + b"\x01"
+    good += struct.pack("<BBHH", 0, 0, 0, 2)
+    assert p.decode_mute_bitmap(good) == {"line": [True, False]}
+    for bad in (
+        b"mt6",  # too short
+        b"levl" + good[4:],  # wrong stream
+        good[:9],  # values truncated
+        good[:-3],  # section table truncated
+        good[:-2] + struct.pack("<H", 9),  # section past the values
+    ):
+        with pytest.raises(p.ProtocolError):
+            p.decode_mute_bitmap(bad)

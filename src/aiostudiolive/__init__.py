@@ -3,7 +3,7 @@
 Not affiliated with or endorsed by PreSonus Audio Electronics or Fender.
 """
 
-from .client import CannotConnect, StudioLiveClient, StudioLiveError
+from .client import CannotConnect, DisconnectReason, StudioLiveClient, StudioLiveError
 from .meters import MeterFrame, MeterTracker
 from .smoothing import MeterSmoother, UndeliveredWritesError, WriteCoalescer
 from .state import State
@@ -11,6 +11,7 @@ from .taper import db_to_position, position_to_db
 
 __all__ = [
     "CannotConnect",
+    "DisconnectReason",
     "MeterFrame",
     "MeterSmoother",
     "MeterTracker",
