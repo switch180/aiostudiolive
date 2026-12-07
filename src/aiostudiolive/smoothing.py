@@ -148,9 +148,14 @@ class WriteCoalescer:
         """Wait until every pending value has been sent.
 
         Raises :class:`UndeliveredWritesError` if any send failed since the last flush.
+        Cancelling or timing out ``flush()`` does not cancel the sends it waits for;
+        use :meth:`close` to stop them.
         """
         while self._tasks:
-            await asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+            # Shielded: a cancelled flush must not cancel the workers and strand pending values.
+            await asyncio.shield(
+                asyncio.gather(*list(self._tasks.values()), return_exceptions=True)
+            )
         if self._errors:
             errors, self._errors = self._errors, []
             raise UndeliveredWritesError(self.pending_keys, errors)

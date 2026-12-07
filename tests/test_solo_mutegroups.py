@@ -79,3 +79,29 @@ async def test_linked_input_pair_mirrors_mute() -> None:
     finally:
         await c.close()
         await m.stop()
+
+
+async def test_integer_solo_value_keeps_indicator_on() -> None:
+    from aiostudiolive.testing import default_values
+
+    values = default_values()
+    values["line/ch1/solo"] = 1  # integer, as a loaded console state can carry
+    values["mastersection/anysolo"] = 1.0
+    m = FakeMixer(values)
+    await m.start()
+    c = StudioLiveClient("127.0.0.1", m.port)
+    try:
+        await c.connect(timeout=5)
+        await c.set_solo("line/ch2", True)
+        await _settle(lambda: c.is_soloed("line/ch2"))
+        await c.set_solo("line/ch2", False)
+        # Barrier: the console handles one client's changes in order, so once this mute
+        # lands, the solo-off before it has been applied.
+        await c.set_mute("line/ch3", True)
+        await _settle(lambda: m.values.get("line/ch3/mute") == 1.0)
+        assert m.values["line/ch2/solo"] == 0.0
+        assert m.values["mastersection/anysolo"] == 1.0  # line/ch1 is still soloed
+        assert c.any_solo
+    finally:
+        await c.close()
+        await m.stop()

@@ -232,7 +232,7 @@ class FakeMixer:
                 await self.broadcast("PV", p.encode_pv(k, value))
         if parts[-1] == "solo":
             soloed = any(
-                isinstance(v, float) and v > 0
+                isinstance(v, int | float) and not isinstance(v, bool) and v > 0
                 for k, v in self.values.items()
                 if k.endswith("/solo")
             )

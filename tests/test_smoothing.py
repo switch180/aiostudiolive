@@ -107,3 +107,22 @@ async def test_coalescer_reports_and_retries_failed_sends() -> None:
     await c.flush()  # no error now
     assert calls[-1] == 0.7
     assert c.pending_keys == []
+
+
+async def test_cancelled_flush_does_not_strand_pending_values() -> None:
+    gate = asyncio.Event()
+    calls: list[float] = []
+
+    async def send(key: object, value: object) -> None:
+        await gate.wait()
+        calls.append(float(value))  # type: ignore[arg-type]
+
+    c = WriteCoalescer(send, max_rate_hz=1000)
+    c.submit("main/ch1/volume", 0.5)
+    c.submit("main/ch1/volume", 0.6)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(c.flush(), 0.05)  # caller gives up; the send keeps going
+    gate.set()
+    await c.flush()
+    assert calls[-1] == 0.6
+    assert c.pending_keys == []
