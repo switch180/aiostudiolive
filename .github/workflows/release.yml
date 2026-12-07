@@ -118,7 +118,7 @@ jobs:
 
   github-release:
     name: GitHub Release
-    needs: [plan, pypi]
+    needs: [plan, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,7 +143,7 @@ jobs:
 
   docs:
     name: Publish docs
-    needs: [plan, pypi]
+    needs: [plan, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
