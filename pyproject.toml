@@ -52,6 +52,7 @@ include = ["src", "tests", "LICENSE", "README.md", "CHANGELOG.md"]
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+extend-exclude = ["src/aiostudiolive/_version.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "S", "SIM", "ASYNC", "RUF", "PL", "PT", "C4", "PIE", "RET"]
@@ -64,6 +65,7 @@ ignore = ["ASYNC109", "PLR2004", "PLR0913", "PLR0912", "PLR0911", "S101"]
 strict = true
 python_version = "3.13"
 files = ["src"]
+exclude = ['_version\.py$']
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

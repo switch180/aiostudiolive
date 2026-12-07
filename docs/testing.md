@@ -10,7 +10,7 @@ mixer = FakeMixer()
 await mixer.start()
 client = StudioLiveClient("127.0.0.1", mixer.port)
 await client.connect()
-await mixer.apply("aux/ch3/volume", 0.25, exclude=None)   # simulate a change at the console
+await mixer.apply("aux/ch3/volume", 0.25, exclude=None)  # simulate a change at the console
 ```
 
 Tests against real hardware are marked `live` and skipped by default.

@@ -4,6 +4,7 @@
 import asyncio
 from aiostudiolive import StudioLiveClient
 
+
 async def main() -> None:
     mixer = StudioLiveClient("10.0.1.42")
     await mixer.connect()
@@ -14,11 +15,12 @@ async def main() -> None:
     # React to changes made anywhere (console, Universal Control, other clients)
     mixer.on_change(lambda path, value: print("changed", path, value))
 
-    await mixer.set_mute("aux/ch5", True)          # mute Aux 5 (its linked partner follows)
-    await mixer.step_volume_db("aux/ch7", -1.0)    # Aux 7 fader down 1 dB
+    await mixer.set_mute("aux/ch5", True)  # mute Aux 5 (its linked partner follows)
+    await mixer.step_volume_db("aux/ch7", -1.0)  # Aux 7 fader down 1 dB
     await mixer.fade("main/ch1", 0.5, duration=2)  # 2-second fade on the main fader
 
     await mixer.close()
+
 
 asyncio.run(main())
 ```
