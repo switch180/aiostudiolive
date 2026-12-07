@@ -24,7 +24,8 @@ def test_decode_and_sections() -> None:
     assert frame.stream == "levl"
     assert frame.section(0, 6) == [6553, 1]
     assert frame.section(4, 0) is None
-    levels = frame.line_levels_dbfs()
+    assert frame.line_levels_dbfs()[1] == 0.0  # default: input (tap 0)
+    levels = frame.line_levels_dbfs(tap=6)
     assert levels[1] == pytest.approx(-20.0, abs=0.01)
     assert to_dbfs(0) == -120.0
     assert to_dbfs(65535) == 0.0

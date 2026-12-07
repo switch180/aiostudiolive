@@ -4,14 +4,21 @@ Not affiliated with or endorsed by PreSonus Audio Electronics or Fender.
 """
 
 from .client import CannotConnect, StudioLiveClient, StudioLiveError
+from .meters import MeterFrame, MeterTracker
+from .smoothing import MeterSmoother, UndeliveredWritesError, WriteCoalescer
 from .state import State
 from .taper import db_to_position, position_to_db
 
 __all__ = [
     "CannotConnect",
+    "MeterFrame",
+    "MeterSmoother",
+    "MeterTracker",
     "State",
     "StudioLiveClient",
     "StudioLiveError",
+    "UndeliveredWritesError",
+    "WriteCoalescer",
     "__version__",
     "db_to_position",
     "position_to_db",

@@ -7,3 +7,7 @@
 ::: aiostudiolive.taper
 
 ::: aiostudiolive.discovery
+
+::: aiostudiolive.meters
+
+::: aiostudiolive.smoothing
