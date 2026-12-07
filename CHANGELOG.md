@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- DCA groups 1-24: `dca(n)` gives the channel id for the existing volume, mute and solo methods; `dca_name(n)`.
+- Mute all: `mute_all()` and `unmute_all()`. Channel mute state stays current after a console-wide mute.
+- Pan: `set_pan` / `get_pan`, and `set_send_pan` / `get_send_pan` for sends into stereo aux pairs.
+- Fat Channel: `set_fat_channel` / `is_fat_channel_on` for gate, compressor, EQ and limiter; high-pass filter by position (`set_high_pass`) or in Hz (`set_high_pass_hz`, `get_high_pass_hz`).
+- Routing: `set_main_assign` / `is_main_assigned` and `set_subgroup_assign` / `is_subgroup_assigned` (subgroups A-D).
+- Master section: monitor and solo levels, talkback.
+- SD recorder: `recorder_record`, `recorder_play`, `recorder_stop`, `is_recording`, `is_playing`, `recorder_status`, record and remaining time, `recorder_warnings`.
+- Scenes: `store_scene` (first empty slot or a given slot, waits for the console's confirmation), `recall_scene`, `list_scenes`, `loaded_project`, `loaded_scene`.
+- Connection health: `ping()` round-trip time, `last_rtt`, `seconds_since_traffic`.
+- Firmware: `firmware_date` and `firmware_version_tuple` (for comparing versions).
+- `FakeMixer`: DCAs, routing, Fat Channel, master section and recorder values; scene storing, mute all and recorder transport behave like a 24R. New recordings from a 24R (sanitized) are replayed in tests.
+
 ## 0.2.0 (2026-12-07)
 
 - Solo: `set_solo`, `toggle_solo`, `is_soloed` and the console-wide `any_solo` indicator. Raises `ValueError` for channel kinds without solo (main, FX buses, talkback).

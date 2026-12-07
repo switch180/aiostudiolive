@@ -9,6 +9,7 @@ import logging
 import math
 import random
 import struct
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -26,6 +27,16 @@ SOLO_KINDS = frozenset(
     {"line", "return", "fxreturn", "aux", "sub", "filtergroup", "autofiltergroup"}
 )
 MUTE_GROUPS = 8
+DCA_GROUPS = 24
+SUBGROUPS = ("A", "B", "C", "D")
+ROUTABLE_KINDS = frozenset({"line", "return", "fxreturn", "talkback"})
+FAT_CHANNEL_BLOCKS = {
+    "gate": "gate/on",
+    "comp": "comp/on",
+    "eq": "eq/eqallon",
+    "limiter": "limit/limiteron",
+}
+RECORDER_WARNINGS = ("diskSpaceWarning", "fileSizeWarning", "performanceWarning")
 
 KEEPALIVE_INTERVAL = 1.0
 LIVENESS_TIMEOUT = 5.0
@@ -79,6 +90,8 @@ class StudioLiveClient:
         self._json_cbs: list[Callable[[dict[str, Any]], None]] = []
         self._meter_transport: asyncio.DatagramTransport | None = None
         self._meter_cb: Callable[[MeterFrame], None] | None = None
+        self._last_rx: float | None = None
+        self._last_rtt: float | None = None
 
     # ---------------------------------------------------------------- events
     def on_change(self, cb: ChangeCallback) -> Callable[[], None]:
@@ -198,6 +211,7 @@ class StudioLiveClient:
 
     def _touch(self) -> None:
         self._loop_time = asyncio.get_running_loop().time()
+        self._last_rx = time.monotonic()
 
     async def _keepalive_loop(self) -> None:
         loop = asyncio.get_running_loop()
@@ -266,6 +280,12 @@ class StudioLiveClient:
                     for idx, pos in enumerate(positions, start=1):
                         path = "main/ch1/volume" if kind == "main" else f"{kind}/ch{idx}/volume"
                         self._update(path, pos)
+        elif code == "MB":
+            if pkt.payload[:4] == b"mt64":
+                for kind, flags in p.decode_mute_bitmap(pkt.payload).items():
+                    for idx, muted in enumerate(flags, start=1):
+                        path = "main/ch1/mute" if kind == "main" else f"{kind}/ch{idx}/mute"
+                        self._update(path, 1.0 if muted else 0.0)
         elif code == "JM":
             msg = p.decode_json(pkt.payload)
             if msg.get("id") == "SubscriptionReply":
@@ -449,6 +469,273 @@ class StudioLiveClient:
         files = data.get("files", []) if isinstance(data, dict) else []
         return [f for f in files if isinstance(f, dict)]
 
+    # DCA groups ------------------------------------------------------------
+    @staticmethod
+    def dca(group: int) -> str:
+        """Channel id of DCA group ``group`` (1-24), for the volume/mute/solo methods.
+
+        ``await client.set_mute(client.dca(3), True)``
+        """
+        if not 1 <= group <= DCA_GROUPS:
+            raise ValueError(f"DCA group must be 1-{DCA_GROUPS}")
+        return f"filtergroup/ch{group}"
+
+    def dca_name(self, group: int) -> str:
+        return self.channel_name(self.dca(group)) or f"DCA {group}"
+
+    # mute all ----------------------------------------------------------------
+    async def mute_all(self) -> None:
+        """Mute every channel and bus on the console."""
+        await self.set_value("mutegroup/allon", 1.0)
+
+    async def unmute_all(self) -> None:
+        """Unmute every channel and bus on the console.
+
+        This also unmutes channels that were muted before :meth:`mute_all`; the console does
+        not remember the earlier mute states.
+        """
+        await self.set_value("mutegroup/alloff", 1.0)
+
+    # pan -------------------------------------------------------------------
+    async def set_pan(self, channel: str, position: float) -> None:
+        """Pan a channel: 0 = left, 0.5 = centre, 1 = right."""
+        await self.set_value(f"{channel}/pan", _clamp01(position))
+
+    def get_pan(self, channel: str) -> float | None:
+        return self.get_float(f"{channel}/pan")
+
+    def _send_pan_path(self, source: str, aux: int) -> str:
+        if aux < 1:
+            raise ValueError("aux must be 1 or higher")
+        first = aux if aux % 2 else aux - 1
+        if not (self.is_linked(f"aux/ch{first}") or self.is_linked(f"aux/ch{first + 1}")):
+            raise ValueError(f"aux {aux} is not part of a stereo pair; only stereo sends pan")
+        return f"{source}/aux{first}{first + 1}_pan"
+
+    async def set_send_pan(self, source: str, aux: int, position: float) -> None:
+        """Pan a channel's send into a stereo aux pair (``aux`` may be either side)."""
+        await self.set_value(self._send_pan_path(source, aux), _clamp01(position))
+
+    def get_send_pan(self, source: str, aux: int) -> float | None:
+        return self.get_float(self._send_pan_path(source, aux))
+
+    # Fat Channel -------------------------------------------------------------
+    def _fat_path(self, channel: str, block: str) -> str:
+        sub = FAT_CHANNEL_BLOCKS.get(block)
+        if sub is None:
+            raise ValueError(f"block must be one of {', '.join(FAT_CHANNEL_BLOCKS)}")
+        path = f"{channel}/{sub}"
+        if self.get(path) is None:
+            raise ValueError(f"{channel} has no {block}")
+        return path
+
+    async def set_fat_channel(self, channel: str, block: str, on: bool) -> None:
+        """Switch a Fat Channel block ("gate", "comp", "eq" or "limiter") on or off."""
+        await self.set_value(self._fat_path(channel, block), 1.0 if on else 0.0)
+
+    def is_fat_channel_on(self, channel: str, block: str) -> bool:
+        return bool(self.get_float(self._fat_path(channel, block)))
+
+    async def set_high_pass(self, channel: str, position: float) -> None:
+        """Set the high-pass filter as a 0..1 position over its range; 0 switches it off."""
+        path = f"{channel}/filter/hpf"
+        if self.get(path) is None:
+            raise ValueError(f"{channel} has no high-pass filter")
+        await self.set_value(path, _clamp01(position))
+
+    def get_high_pass(self, channel: str) -> float | None:
+        return self.get_float(f"{channel}/filter/hpf")
+
+    async def set_high_pass_hz(self, channel: str, hz: float | None) -> None:
+        """Set the high-pass cutoff in Hz (24-1000); ``None`` switches the filter off."""
+        await self.set_high_pass(channel, 0.0 if hz is None else high_pass_hz_to_position(hz))
+
+    def get_high_pass_hz(self, channel: str) -> float | None:
+        """High-pass cutoff in Hz, or None when the filter is off (or unknown)."""
+        pos = self.get_high_pass(channel)
+        return None if pos is None else high_pass_position_to_hz(pos)
+
+    # routing ---------------------------------------------------------------
+    def _route_path(self, channel: str, param: str) -> str:
+        kind = channel.split("/", 1)[0]
+        if kind not in ROUTABLE_KINDS:
+            raise ValueError(f"{kind} channels cannot be assigned to main or subgroups")
+        return f"{channel}/{param}"
+
+    async def set_main_assign(self, channel: str, assigned: bool) -> None:
+        """Assign a channel to the main mix, or remove it."""
+        await self.set_value(self._route_path(channel, "lr"), 1.0 if assigned else 0.0)
+
+    def is_main_assigned(self, channel: str) -> bool:
+        return bool(self.get_float(self._route_path(channel, "lr")))
+
+    @staticmethod
+    def _subgroup_index(group: str | int) -> int:
+        if isinstance(group, str) and group.upper() in SUBGROUPS:
+            return SUBGROUPS.index(group.upper()) + 1
+        if isinstance(group, int) and not isinstance(group, bool) and 1 <= group <= 4:
+            return group
+        raise ValueError("subgroup must be 'A'-'D' or 1-4")
+
+    async def set_subgroup_assign(self, channel: str, group: str | int, assigned: bool) -> None:
+        """Assign a channel to subgroup A-D (or 1-4), or remove it."""
+        path = self._route_path(channel, f"sub{self._subgroup_index(group)}")
+        await self.set_value(path, 1.0 if assigned else 0.0)
+
+    def is_subgroup_assigned(self, channel: str, group: str | int) -> bool:
+        path = self._route_path(channel, f"sub{self._subgroup_index(group)}")
+        return bool(self.get_float(path))
+
+    # master section --------------------------------------------------------
+    async def set_monitor_level(self, position: float) -> None:
+        """Monitor output level as a 0..1 position."""
+        await self.set_value("mastersection/mon_level", _clamp01(position))
+
+    def get_monitor_level(self) -> float | None:
+        v = self.get_float("mastersection/mon_level")
+        return None if v is None else _clamp01(v)
+
+    async def set_solo_level(self, position: float) -> None:
+        """Solo bus level as a 0..1 position."""
+        await self.set_value("mastersection/solo_level", _clamp01(position))
+
+    def get_solo_level(self) -> float | None:
+        v = self.get_float("mastersection/solo_level")
+        return None if v is None else _clamp01(v)
+
+    async def set_talkback(self, on: bool) -> None:
+        await self.set_value("mastersection/talkpressed", 1.0 if on else 0.0)
+
+    @property
+    def talkback_on(self) -> bool:
+        return bool(self.get_float("mastersection/talkpressed"))
+
+    # SD recorder -----------------------------------------------------------
+    @property
+    def recorder_status(self) -> str | None:
+        """The recorder's status text, e.g. "Ready"."""
+        return self._str("sdrecorder/status")
+
+    @property
+    def is_recording(self) -> bool:
+        return bool(self.get_float("sdrecorder/transport/record"))
+
+    @property
+    def is_playing(self) -> bool:
+        """True while the recorder plays back (not while it records)."""
+        return bool(self.get_float("sdrecorder/transport/play")) and not self.is_recording
+
+    @property
+    def recorder_record_time(self) -> str | None:
+        return self._str("sdrecorder/transport/currentRecordTime")
+
+    @property
+    def recorder_remaining_time(self) -> str | None:
+        return self._str("sdrecorder/transport/remainingTime")
+
+    @property
+    def recorder_warnings(self) -> list[str]:
+        """Active recorder warnings (disk space, file size, performance, record error)."""
+        out = [w for w in RECORDER_WARNINGS if self.get_float(f"sdrecorder/transport/{w}")]
+        err = self._str("sdrecorder/transport/record_error")
+        if err and err != "0":
+            out.append(err)
+        return out
+
+    async def recorder_record(self) -> None:
+        await self.set_value("sdrecorder/transport/record", 1.0)
+
+    async def recorder_play(self) -> None:
+        await self.set_value("sdrecorder/transport/play", 1.0)
+
+    async def recorder_stop(self) -> None:
+        await self.set_value("sdrecorder/transport/stop", 1.0)
+
+    # scenes ----------------------------------------------------------------
+    async def recall_scene(self, project: str, scene: str) -> None:
+        """Recall ``scene`` (a file name from :meth:`list_scenes`) of ``project``."""
+        await self.recall_project(project, scene)
+
+    async def list_scenes(self, project: str, timeout: float = 5.0) -> list[dict[str, Any]]:
+        """Scene slots of ``project`` (a file name from ``list_files("presets/proj")``).
+
+        Unused slots are listed too, titled ``"* Empty Location *"``.
+        """
+        return await self.list_files(f"presets/proj/{project}", timeout)
+
+    async def store_scene(
+        self, project: str, name: str, slot: int | None = None, timeout: float = 5.0
+    ) -> str:
+        """Save the current mix as scene ``name`` in ``project``; returns the scene file.
+
+        ``slot`` (1-99) picks the scene slot and overwrites a scene stored there. By default
+        the first empty slot is used. Raises :class:`StudioLiveError` when scene storing is
+        disabled on the console, there is no empty slot, or the console does not confirm.
+        """
+        if not name.strip() or any(c in name for c in _BAD_NAME_CHARS):
+            raise ValueError("scene name must be non-empty, without dots, slashes or NULs")
+        if self.get_float("presets/storedisabled"):
+            raise StudioLiveError("storing scenes is disabled on the console")
+        if slot is None:
+            slot = _first_empty_slot(await self.list_scenes(project, timeout))
+            if slot is None:
+                raise StudioLiveError(f"no empty scene slot in {project}")
+        if not 1 <= slot <= 99:
+            raise ValueError("slot must be 1-99")
+        file = f"presets/proj/{project}/{slot:02d}.{name.strip()}.scn"
+        fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+        def _on_reply(msg: dict[str, Any]) -> None:
+            stored = msg.get("id") == "StoredPreset" and msg.get("presetFile") == file
+            if stored and not fut.done():
+                fut.set_result(None)
+
+        remove = self.on_json(_on_reply)
+        try:
+            await self._send(
+                "JM",
+                p.encode_json(
+                    {"id": "StorePreset", "url": "presets", "presetTarget": "", "presetFile": file}
+                ),
+            )
+            await asyncio.wait_for(fut, timeout)
+        except TimeoutError as err:
+            raise StudioLiveError(f"console did not confirm storing {file}") from err
+        finally:
+            remove()
+        return file
+
+    @property
+    def loaded_project(self) -> str | None:
+        """Title (or file name) of the loaded project."""
+        return self._str("presets/loaded_project_title") or self._str("presets/loaded_project_name")
+
+    @property
+    def loaded_scene(self) -> str | None:
+        """Title (or file name) of the loaded scene."""
+        return self._str("presets/loaded_scene_title") or self._str("presets/loaded_scene_name")
+
+    # connection health -----------------------------------------------------
+    @property
+    def seconds_since_traffic(self) -> float | None:
+        """Seconds since the console last sent anything (None before the first packet)."""
+        return None if self._last_rx is None else time.monotonic() - self._last_rx
+
+    @property
+    def last_rtt(self) -> float | None:
+        """Round-trip time of the last successful :meth:`ping`, in seconds."""
+        return self._last_rtt
+
+    async def ping(self, timeout: float = 2.0) -> float:
+        """Measure a request/response round trip to the console, in seconds.
+
+        Raises ``TimeoutError`` when the console does not answer in time.
+        """
+        start = time.monotonic()
+        await self.list_files("presets/proj", timeout)
+        self._last_rtt = time.monotonic() - start
+        return self._last_rtt
+
     # --------------------------------------------------------------- meters
     async def subscribe_meters(
         self, callback: Callable[[MeterFrame], None], local_port: int = 0
@@ -501,7 +788,24 @@ class StudioLiveClient:
 
     @property
     def firmware(self) -> str | None:
+        """Firmware version string, e.g. ``"3.4.0.111374"``."""
         return self._str("global/mixer_version")
+
+    @property
+    def firmware_date(self) -> str | None:
+        """Firmware build date as the console reports it, e.g. ``"Mar 24 2026"``."""
+        return self._str("global/mixer_version_date")
+
+    @property
+    def firmware_version_tuple(self) -> tuple[int, ...] | None:
+        """Firmware version as integers for comparison, e.g. ``(3, 4, 0, 111374)``."""
+        fw = self.firmware
+        if fw is None:
+            return None
+        parts = fw.strip().split(".")
+        if not all(p.isdigit() for p in parts):
+            return None
+        return tuple(int(p) for p in parts)
 
     def _str(self, path: str) -> str | None:
         v = self.get(path)
@@ -519,3 +823,33 @@ class StudioLiveClient:
 
     def is_linked(self, channel: str) -> bool:
         return bool(self.get_float(f"{channel}/link"))
+
+
+def _clamp01(value: float) -> float:
+    return min(1.0, max(0.0, value))
+
+
+_BAD_NAME_CHARS = frozenset((".", "/", "\\", "\x00"))
+HPF_MIN_HZ = 24.0
+HPF_MAX_HZ = 1000.0
+
+
+def high_pass_position_to_hz(position: float) -> float | None:
+    """High-pass position (0..1) to Hz on the console's log scale; 0 (off) gives None."""
+    if position <= 0:
+        return None
+    return float(HPF_MIN_HZ * (HPF_MAX_HZ / HPF_MIN_HZ) ** min(1.0, position))
+
+
+def high_pass_hz_to_position(hz: float) -> float:
+    """High-pass cutoff in Hz to a 0..1 position (clamped to 24-1000 Hz)."""
+    hz = min(HPF_MAX_HZ, max(HPF_MIN_HZ, hz))
+    return math.log(hz / HPF_MIN_HZ) / math.log(HPF_MAX_HZ / HPF_MIN_HZ)
+
+
+def _first_empty_slot(files: list[dict[str, Any]]) -> int | None:
+    for f in files:
+        title, fname = str(f.get("title", "")), str(f.get("name", ""))
+        if "Empty Location" in title and fname[:2].isdigit():
+            return int(fname[:2])
+    return None

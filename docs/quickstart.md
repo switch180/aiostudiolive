@@ -34,6 +34,68 @@ await mixer.set_mute_group(1, True)
 print(mixer.mute_group_name(1))
 ```
 
+## DCA groups and mute all
+
+```python
+dca = mixer.dca(3)  # DCA groups 1-24 work with the volume, mute and solo methods
+await mixer.set_volume_db(dca, -6.0)
+await mixer.set_mute(dca, True)
+print(mixer.dca_name(3))
+
+await mixer.mute_all()
+await mixer.unmute_all()  # unmutes every channel, including ones muted before
+```
+
+`unmute_all()` doesn't restore earlier mute states. To bring back a set of muted channels, record `is_muted()` for them first and set them again afterwards.
+
+## Pan, routing and Fat Channel
+
+```python
+await mixer.set_pan("line/ch3", 0.25)  # 0 left, 0.5 centre, 1 right
+await mixer.set_send_pan("line/ch3", 5, 0.5)  # send into a stereo aux pair
+await mixer.set_main_assign("line/ch3", False)  # take it out of the main mix
+await mixer.set_subgroup_assign("line/ch3", "A", True)  # subgroups A-D
+
+await mixer.set_fat_channel("line/ch3", "comp", True)  # "gate", "comp", "eq", "limiter"
+await mixer.set_high_pass_hz("line/ch3", 80)  # None switches the filter off
+```
+
+Methods raise `ValueError` for blocks or routes a channel doesn't have (buses have no gate, and only inputs and returns route to main and subgroups).
+
+## Master section and SD recorder
+
+```python
+await mixer.set_monitor_level(0.6)  # 0..1 positions
+await mixer.set_solo_level(0.5)
+await mixer.set_talkback(True)
+
+await mixer.recorder_record()  # needs an SD card in the console
+print(mixer.recorder_status, mixer.is_recording, mixer.recorder_warnings)
+await mixer.recorder_stop()
+```
+
+## Scenes
+
+```python
+projects = await mixer.list_files("presets/proj")
+scenes = await mixer.list_scenes("01.Show.proj")  # empty slots are listed too
+file = await mixer.store_scene("01.Show.proj", "Late set")  # first empty slot
+await mixer.recall_scene("01.Show.proj", "02.Late set.scn")
+print(mixer.loaded_project, mixer.loaded_scene)
+```
+
+Recalling a scene changes the whole console. `store_scene(..., slot=n)` overwrites the scene stored in slot `n`.
+
+## Connection health and firmware
+
+```python
+rtt = await mixer.ping()  # seconds; raises TimeoutError if the console doesn't answer
+print(mixer.seconds_since_traffic, mixer.last_rtt)
+print(mixer.firmware, mixer.firmware_date, mixer.firmware_version_tuple >= (3, 4))
+```
+
+Poll `ping()` gently (every 30 s or more); `seconds_since_traffic` costs nothing to read.
+
 ## Meters
 
 ```python

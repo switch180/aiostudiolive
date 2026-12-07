@@ -59,10 +59,11 @@ def tree_from_flat(values: dict[str, Any]) -> dict[str, Any]:
     return root
 
 
-def default_values(lines: int = 8, auxes: int = 8) -> dict[str, Any]:
+def default_values(lines: int = 8, auxes: int = 8, dcas: int = 24) -> dict[str, Any]:
     v: dict[str, Any] = {
         "global/mixer_name": "StudioLive 24R",
-        "global/mixer_version": "3.4.0.0",
+        "global/mixer_version": "3.4.0.111374",
+        "global/mixer_version_date": "Mar 24 2026",
         "global/mixer_serial": "TEST0001",
         "global/devicename": "Test Mixer",
         "permissions/access_code": "99999",
@@ -70,8 +71,34 @@ def default_values(lines: int = 8, auxes: int = 8) -> dict[str, Any]:
         "main/ch1/mute": 0.0,
         "main/ch1/name": "Main",
         "presets/loaded_project_name": "proj1",
+        "presets/loaded_project_title": "Project 1",
         "presets/loaded_scene_name": "scene1",
+        "presets/loaded_scene_title": "Scene 1",
+        "presets/storedisabled": 0.0,
+        "mutegroup/allon": 0.0,
+        "mutegroup/alloff": 0.0,
+        "mastersection/anysolo": 0.0,
+        "mastersection/mon_level": 0.0,
+        "mastersection/solo_level": 0.65625,
+        "mastersection/talkpressed": 0.0,
+        "sdrecorder/status": "Ready",
+        "sdrecorder/transport/record": 0.0,
+        "sdrecorder/transport/play": 0.0,
+        "sdrecorder/transport/stop": 1.0,
+        "sdrecorder/transport/currentRecordTime": "",
+        "sdrecorder/transport/remainingTime": "",
+        "sdrecorder/transport/record_error": "",
+        "sdrecorder/transport/diskSpaceWarning": 0.0,
+        "sdrecorder/transport/fileSizeWarning": 0.0,
+        "sdrecorder/transport/performanceWarning": 0.0,
+        "talkback/ch1/lr": 0.0,
+        "talkback/ch1/pan": 0.5,
     }
+    for g in range(1, dcas + 1):
+        v[f"filtergroup/ch{g}/name"] = f"DCA {g}"
+        v[f"filtergroup/ch{g}/volume"] = 0.75
+        v[f"filtergroup/ch{g}/mute"] = 0.0
+        v[f"filtergroup/ch{g}/solo"] = 0.0
     for i in range(1, lines + 1):
         v[f"line/ch{i}/name"] = f"Ch. {i}"
         v[f"line/ch{i}/username"] = ""
@@ -79,6 +106,17 @@ def default_values(lines: int = 8, auxes: int = 8) -> dict[str, Any]:
         v[f"line/ch{i}/mute"] = 0.0
         v[f"line/ch{i}/preampgain"] = 0.0
         v[f"line/ch{i}/link"] = 0.0
+        v[f"line/ch{i}/pan"] = 0.5
+        v[f"line/ch{i}/lr"] = 1.0
+        for s in range(1, 5):
+            v[f"line/ch{i}/sub{s}"] = 0.0
+        v[f"line/ch{i}/gate/on"] = 0.0
+        v[f"line/ch{i}/comp/on"] = 0.0
+        v[f"line/ch{i}/eq/eqallon"] = 0.0
+        v[f"line/ch{i}/limit/limiteron"] = 0.0
+        v[f"line/ch{i}/filter/hpf"] = 0.0
+        for a in range(1, auxes + 1, 2):
+            v[f"line/ch{i}/aux{a}{a + 1}_pan"] = 0.5
         for a in range(1, auxes + 1):
             v[f"line/ch{i}/aux{a}"] = 0.0
             v[f"line/ch{i}/assign_aux{a}"] = 1.0
@@ -88,6 +126,9 @@ def default_values(lines: int = 8, auxes: int = 8) -> dict[str, Any]:
         v[f"aux/ch{a}/volume"] = 0.5
         v[f"aux/ch{a}/mute"] = 0.0
         v[f"aux/ch{a}/link"] = 0.0
+        v[f"aux/ch{a}/comp/on"] = 0.0
+        v[f"aux/ch{a}/eq/eqallon"] = 0.0
+        v[f"aux/ch{a}/limit/limiteron"] = 0.0
     # linked pair 5/6 like the reference 24R
     v["aux/ch5/link"] = v["aux/ch6/link"] = 1.0
     v["aux/ch5/username"] = v["aux/ch6/username"] = "Monitors"
@@ -108,7 +149,10 @@ class FakeMixer:
         self.clients: set[asyncio.StreamWriter] = set()
         self.files: dict[str, list[dict[str, Any]]] = {
             "presets/proj": [{"name": "proj1.proj", "title": "Project 1"}],
-            "presets/proj/proj1.proj": [{"name": "scene1.scn", "title": "Scene 1"}],
+            "presets/proj/proj1.proj": [
+                {"name": "01.scene1.scn", "title": "Scene 1"},
+                {"name": "02._ Empty Location _.scn", "title": "* Empty Location *"},
+            ],
         }
         self.silent = False  # stop answering (liveness tests)
         self.meter_targets: set[tuple[str, int]] = set()
@@ -163,7 +207,9 @@ class FakeMixer:
     async def _handle(self, pkt: p.Packet, writer: asyncio.StreamWriter) -> None:
         if pkt.code == "JM":
             msg = p.decode_json(pkt.payload)
-            if msg.get("id") == "Subscribe":
+            if msg.get("id") == "StorePreset":
+                await self._store_preset(str(msg.get("presetFile", "")))
+            elif msg.get("id") == "Subscribe":
                 await self._send(writer, "JM", p.encode_json({"id": "SubscriptionReply"}))
                 blob = self._state_payload()
                 if self.chunked:
@@ -194,6 +240,85 @@ class FakeMixer:
             hdr = rid + struct.pack("<HHH4sH", 0, 0, len(data), b"\x00" * 4, len(data))
             await self._send(writer, "FD", hdr + data)
 
+    async def send_raw(self, data: bytes) -> None:
+        """Send raw framed bytes (e.g. a recorded console reply) to every client."""
+        for w in list(self.clients):
+            try:
+                w.write(data)
+                await w.drain()
+            except (ConnectionError, OSError):
+                self.clients.discard(w)
+
+    async def _store_preset(self, file: str) -> None:
+        """Store a scene as the console does: update the loaded-scene labels and confirm."""
+        folder, _, fname = file.rpartition("/")
+        parts = fname.split(".")
+        if len(parts) < 3 or not parts[0].isdigit():
+            return
+        title = ".".join(parts[1:-1])
+        slots = self.files.setdefault(folder, [])
+        slots[:] = [f for f in slots if not str(f.get("name", "")).startswith(parts[0] + ".")]
+        slots.append({"name": fname, "title": title})
+        slots.sort(key=lambda f: str(f.get("name", "")))
+        short = file.removeprefix("presets/")
+        for key, val in (("loaded_scene_title", title), ("loaded_scene_name", short)):
+            self.values[f"presets/{key}"] = val
+            await self.broadcast("PS", p.encode_ps(f"presets/{key}", val))
+        reply = {
+            "id": "StoredPreset",
+            "presetFile": file,
+            "presetName": title,
+            "presetType": parts[-1],
+            "url": "presets",
+        }
+        await self.broadcast("JM", p.encode_json(reply))
+
+    def _mute_paths(self) -> list[str]:
+        return [k for k in self.values if k.endswith("/mute") and k.count("/") == 2]
+
+    async def _mute_all(self, muted: bool) -> None:
+        """Mute or unmute everything; muting is reported as a compact bitmap, like the console."""
+        for k in self._mute_paths():
+            self.values[k] = 1.0 if muted else 0.0
+        if muted:
+            await self.broadcast("MB", self._mute_bitmap())
+            return
+        for k in self._mute_paths():
+            await self.broadcast("PV", p.encode_pv(k, 0.0))
+
+    def _mute_bitmap(self) -> bytes:
+        flags: list[int] = []
+        sections: list[tuple[int, int, int]] = []
+        for kind, code in MS_CODES.items():
+            n = 1
+            group: list[int] = []
+            while f"{kind}/ch{n}/mute" in self.values:
+                group.append(1 if self.values[f"{kind}/ch{n}/mute"] else 0)
+                n += 1
+            if group:
+                sections.append((code, len(flags), len(group)))
+                flags.extend(group)
+        payload = b"mt64" + bytes(2) + struct.pack("<H", len(flags)) + bytes(flags)
+        payload += bytes([len(sections)])
+        for code, off, n in sections:
+            payload += struct.pack("<BBHH", code, 0, off, n)
+        return payload
+
+    async def _transport(self, key: str, value: float) -> None:
+        """Recorder transport: record and play start it, stop ends it (state echoed)."""
+        t = "sdrecorder/transport/"
+        if not value:
+            return
+        if key == t + "stop":
+            changes = {"stop": 1.0, "play": 0.0, "record": 0.0, "running": 0.0}
+        elif key == t + "record":
+            changes = {"record": 1.0, "play": 1.0, "running": 1.0, "stop": 0.0}
+        else:
+            changes = {"play": 1.0, "running": 1.0, "stop": 0.0}
+        for name, val in changes.items():
+            self.values[t + name] = val
+            await self.broadcast("PV", p.encode_pv(t + name, val))
+
     @classmethod
     def from_state(cls, tree: dict[str, Any], **kwargs: Any) -> FakeMixer:
         """Build a fake console from a decoded state tree (e.g. a recorded fixture)."""
@@ -217,6 +342,20 @@ class FakeMixer:
         Linked odd/even channel pairs of any kind follow each other. Solo changes also update
         the console-wide solo indicator.
         """
+        if key in ("mutegroup/allon", "mutegroup/alloff"):
+            await self.broadcast("PV", p.encode_pv(key, value))
+            if value:
+                await self._mute_all(key == "mutegroup/allon")
+                self.values[key] = 0.0
+                await self.broadcast("PV", p.encode_pv(key, 0.0))
+            return
+        if key.startswith("sdrecorder/transport/") and key.rsplit("/", 1)[1] in (
+            "record",
+            "play",
+            "stop",
+        ):
+            await self._transport(key, value)
+            return
         keys = [key]
         parts = key.split("/")
         if len(parts) == 3:
