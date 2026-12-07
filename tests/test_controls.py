@@ -347,3 +347,13 @@ async def odd_firmware_client() -> AsyncIterator[StudioLiveClient]:
 async def test_firmware_tuple_unparseable(odd_firmware_client: StudioLiveClient) -> None:
     assert odd_firmware_client.firmware == "3.4-beta"
     assert odd_firmware_client.firmware_version_tuple is None
+
+
+async def test_non_finite_values_rejected(client: StudioLiveClient) -> None:
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="finite"):
+            await client.set_high_pass("line/ch1", bad)
+        with pytest.raises(ValueError, match="finite"):
+            await client.set_solo_level(bad)
+        with pytest.raises(ValueError, match="finite"):
+            await client.set_volume("line/ch1", bad)

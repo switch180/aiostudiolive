@@ -208,6 +208,8 @@ class StudioLiveClient:
             self._spawn_session(self._keepalive_loop(gen))
             if self._meter_transport is not None:
                 await self._send_meter_port()
+            if self._dead.is_set():  # closed right after sending its state
+                raise StudioLiveError("connection closed right after the console sent its state")
             self.last_disconnect_reason = None
             self._set_connected(True)
         except BaseException:
@@ -527,7 +529,7 @@ class StudioLiveClient:
 
     async def set_volume(self, channel: str, position: float) -> None:
         """Set a fader position (0..1) on ``<channel>/volume``."""
-        await self.set_value(f"{channel}/volume", min(1.0, max(0.0, position)))
+        await self.set_value(f"{channel}/volume", _clamp01(position))
 
     def get_volume(self, channel: str) -> float | None:
         v = self.get_float(f"{channel}/volume")
@@ -559,7 +561,7 @@ class StudioLiveClient:
 
     async def set_send_level(self, source: str, aux: int, position: float) -> None:
         """Set a channel's send level into Aux ``aux`` (``<source>/aux<N>``)."""
-        await self.set_value(f"{source}/aux{aux}", min(1.0, max(0.0, position)))
+        await self.set_value(f"{source}/aux{aux}", _clamp01(position))
 
     async def set_send_enabled(self, source: str, aux: int, enabled: bool) -> None:
         """Enable/disable a send (``assign_aux<N>``; true == sent)."""
@@ -567,7 +569,7 @@ class StudioLiveClient:
 
     async def set_preamp_gain(self, channel: str, position: float) -> None:
         """Set preamp gain as a 0..1 position over the console's range."""
-        await self.set_value(f"{channel}/preampgain", min(1.0, max(0.0, position)))
+        await self.set_value(f"{channel}/preampgain", _clamp01(position))
 
     async def recall_project(self, project: str, scene: str | None = None) -> None:
         path = f"presets/proj/{project}" + (f"/{scene}" if scene else "")
@@ -942,6 +944,8 @@ class StudioLiveClient:
 
 
 def _clamp01(value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError("value must be a finite number")
     return min(1.0, max(0.0, value))
 
 
