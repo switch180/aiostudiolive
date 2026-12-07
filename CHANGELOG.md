@@ -10,6 +10,7 @@
   - `MeterTracker` keeps a bounded per-path peak, for once-a-second consumers.
 - `aiostudiolive.smoothing`: `MeterSmoother` (meter display ballistics) and `WriteCoalescer` (latest-value-wins rate limiting for fader drags).
 - Test fixtures recorded from a StudioLive 24R (sanitized) and replayed in CI. `FakeMixer` now mirrors linked pairs of any channel kind and updates the solo indicator.
+- Repository automation: the upstream watcher now verifies Copilot assignment and labels issues `copilot` when the Actions token can't assign the agent.
 
 ## 0.1.0 (2026-12-07)
 
