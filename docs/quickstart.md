@@ -25,6 +25,39 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+## Solo and mute groups
+
+```python
+await mixer.set_solo("line/ch3", True)  # linked partners follow on the console
+print(mixer.any_solo)  # True while anything is soloed
+await mixer.set_mute_group(1, True)
+print(mixer.mute_group_name(1))
+```
+
+## Meters
+
+```python
+import time
+
+from aiostudiolive import MeterSmoother, MeterTracker
+
+tracker = MeterTracker()  # bounded per-path peaks
+smoother = MeterSmoother()  # display ballistics, at most 20 updates/s
+
+
+def on_meter(frame):
+    tracker.feed(frame)
+    view = smoother.update(frame.by_path(), time.monotonic())
+    if view:
+        ...  # push {path: (level_db, peak_db)} to a UI
+
+
+await mixer.subscribe_meters(on_meter)
+peaks = tracker.snapshot()  # e.g. once a second: {"aux/ch7": -23.5, ...}
+```
+
+Meter levels arrive about 20 times a second. Don't store them in a database at that rate. Sample `MeterTracker.snapshot()` instead.
+
 ## Finding consoles
 
 ```python
