@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-07)
 
 - Solo: `set_solo`, `toggle_solo`, `is_soloed` and the console-wide `any_solo` indicator. Raises `ValueError` for channel kinds without solo (main, FX buses, talkback).
 - Mute groups 1-8: `set_mute_group`, `is_mute_group_active`, `mute_group_name`.
