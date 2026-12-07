@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import struct
 
 import pytest
 
@@ -119,3 +120,30 @@ async def test_close_stops_reconnect(mixer: FakeMixer) -> None:
 async def test_keepalive_sent(client: StudioLiveClient, mixer: FakeMixer) -> None:
     await _settle(lambda: any(p.code == "KA" for p in mixer.received), timeout=3)
     assert any(p.code == "FR" and b"Ftbr" in p.payload for p in mixer.received)
+
+
+async def test_failed_connect_leaves_nothing_running() -> None:
+    c = StudioLiveClient("127.0.0.1", 1)  # auto_reconnect on
+    with pytest.raises(CannotConnect):
+        await c.connect(timeout=2)
+    await asyncio.sleep(0.1)
+    assert not c._tasks
+
+
+async def test_bad_packets_do_not_kill_session(client: StudioLiveClient, mixer: FakeMixer) -> None:
+    from aiostudiolive import protocol as p
+
+    await mixer.broadcast("ZB", b"\x00" * 4 + b"not zlib")
+    await mixer.broadcast("CK", b"\x00" * 4 + struct.pack("<III", 5, 10, 3) + b"abc")
+    await mixer.broadcast("JM", p.encode_json({"id": "x"})[:6])
+    await mixer.apply("aux/ch2/mute", 1.0, exclude=None)
+    await _settle(lambda: client.is_muted("aux/ch2"))
+    assert client.connected
+
+
+async def test_non_numeric_values_are_ignored(client: StudioLiveClient) -> None:
+    client.state.values["aux/ch1/volume"] = "garbage"
+    client.state.values["aux/ch2/volume"] = float("nan")
+    assert client.get_volume("aux/ch1") is None
+    assert client.get_volume("aux/ch2") is None
+    assert client.get_volume_db("aux/ch1") is None

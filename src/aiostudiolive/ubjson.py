@@ -14,6 +14,7 @@ from typing import Any
 __all__ = ["UBJSONError", "decode"]
 
 MAX_DEPTH = 64
+MAX_NODES = 1_000_000  # values decoded per document (a 24R dump has ~50k)
 
 
 class UBJSONError(ValueError):
@@ -33,11 +34,12 @@ _LENGTH_TYPES = (0x69, 0x55, 0x49, 0x6C)
 
 
 class _Reader:
-    __slots__ = ("buf", "pos")
+    __slots__ = ("buf", "nodes", "pos")
 
     def __init__(self, buf: bytes) -> None:
         self.buf = memoryview(buf)
         self.pos = 0
+        self.nodes = 0
 
     def take(self, n: int) -> memoryview:
         if n < 0 or self.pos + n > len(self.buf):
@@ -71,6 +73,9 @@ class _Reader:
 def _value(r: _Reader, marker: int, depth: int) -> Any:
     if depth > MAX_DEPTH:
         raise UBJSONError("nesting too deep")
+    r.nodes += 1
+    if r.nodes > MAX_NODES:
+        raise UBJSONError("too many values")
     if marker in _FIXED:
         size, fmt = _FIXED[marker]
         return struct.unpack(fmt, r.take(size))[0]

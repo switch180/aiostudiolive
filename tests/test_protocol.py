@@ -103,3 +103,38 @@ def test_ubjson_fails_closed(data: bytes) -> None:
 def test_ubjson_types() -> None:
     value = {"a": 1, "b": 200, "c": -3000, "d": 70000, "e": 0.5, "f": "s", "g": [1, "x"], "h": True}
     assert decode(ubjson_encode(value)) == value
+
+
+def test_chunk_out_of_sequence_is_rejected_and_bounded() -> None:
+    ck = p.ChunkAssembler()
+    hdr = struct.pack("<III", 1, 1000, 10)
+    for _ in range(50):  # offset never matches what was received: nothing accumulates
+        with pytest.raises(p.ProtocolError):
+            ck.feed_blob(b"\x00" * 4 + hdr + b"x" * 10)
+    assert ck._size == 0
+    assert ck._parts == []
+
+
+def test_chunk_size_mismatch_rejected() -> None:
+    with pytest.raises(p.ProtocolError):
+        p.ChunkAssembler().feed_blob(b"\x00" * 4 + struct.pack("<III", 0, 100, 50) + b"x" * 10)
+
+
+def test_ubjson_node_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    import aiostudiolive.ubjson as u
+
+    monkeypatch.setattr(u, "MAX_NODES", 1000)
+    with pytest.raises(UBJSONError):
+        decode(b"[" + b"Z" * 5000 + b"]")
+
+
+def test_decompression_bomb_rejected() -> None:
+    blob = zlib.compress(b"[" + b"Z" * (p.MAX_DECOMPRESSED + 10) + b"]")
+    with pytest.raises(p.ProtocolError):
+        p.decode_state_blob(blob)
+
+
+def test_unknown_fader_group_skipped() -> None:
+    payload = b"fdrs\x00\x00" + struct.pack("<H", 1) + struct.pack("<H", 1)
+    payload += b"\x01" + struct.pack("<BBHH", 99, 0, 0, 1)
+    assert p.decode_ms_faders(payload) == {}

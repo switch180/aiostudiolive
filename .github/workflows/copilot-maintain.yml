@@ -34,14 +34,22 @@ jobs:
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      # Populated by GitHub only for pull requests from this repository (never from forks).
+      PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
       ACTOR: ${{ github.event.workflow_run.actor.login }}
     steps:
       - name: Describe the failure and hand it to Copilot
         run: |
           set -euo pipefail
-          pr=$(gh pr list --state open --json number,headRefName,url \
-                 --jq "[.[] | select(.headRefName == env.HEAD_BRANCH)][0].number // empty")
-          if [ -z "${pr}" ]; then echo "No open PR for ${HEAD_BRANCH}"; exit 0; fi
+          if [ "${HEAD_REPO}" != "${GH_REPO}" ] || [ -z "${PR_NUMBER}" ]; then
+            echo "Not a same-repository pull request; nothing to do."; exit 0
+          fi
+          pr="${PR_NUMBER}"
+          # Confirm the PR still points at the commit that failed.
+          if [ "$(gh pr view "${pr}" --json headRefOid --jq .headRefOid)" != "${HEAD_SHA}" ]; then
+            echo "PR #${pr} has moved on since this run; skipping."; exit 0
+          fi
           failed=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" \
                      --jq '[.jobs[] | select(.conclusion == "failure") | "- " + .name + ": " + .html_url] | join("\n")')
           title="CI failing on #${pr} (${HEAD_BRANCH})"

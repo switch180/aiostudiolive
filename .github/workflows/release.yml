@@ -90,10 +90,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: python -m pip install build twine -e ".[test]"
-      - run: pytest -q
+      # Build in a clean environment: only the build tools, no test dependencies.
+      - run: python -m pip install build twine
       - run: python -m build
       - run: twine check --strict dist/*
+      - name: Test the built wheel (separate venv)
+        run: |
+          python -m venv "${RUNNER_TEMP}/t"
+          "${RUNNER_TEMP}/t/bin/pip" install dist/*.whl pytest pytest-asyncio
+          cp -r tests "${RUNNER_TEMP}/tests"
+          cd "${RUNNER_TEMP}" && "${RUNNER_TEMP}/t/bin/python" -m pytest -q -p no:cacheprovider -o asyncio_mode=auto tests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist

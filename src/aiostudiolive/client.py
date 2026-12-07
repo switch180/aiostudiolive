@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import random
 import struct
 from collections.abc import Callable
@@ -111,12 +112,14 @@ class StudioLiveClient:
         try:
             await asyncio.wait_for(self._open(), timeout)
         except (TimeoutError, OSError) as err:
-            await self._teardown()
+            # A failed first connect leaves nothing running (no reconnect loop).
+            await self.close()
             raise CannotConnect(f"cannot connect to {self.host}:{self.port}: {err!r}") from err
 
     async def _open(self) -> None:
         self._synced.clear()
         self._subscribed.clear()
+        self._chunks.reset()
         self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
         self._touch()
         self._spawn(self._read_loop())
@@ -218,15 +221,29 @@ class StudioLiveClient:
                 self._touch()
                 for pkt in framer.feed(data):
                     try:
-                        self._handle(pkt)
-                    except (p.ProtocolError, ValueError, json.JSONDecodeError) as err:
-                        _LOGGER.debug("dropping malformed %s packet: %s", pkt.code, err)
+                        blob = self._state_blob(pkt)
+                        if blob is not None:
+                            # inflating + decoding the state tree is CPU heavy: keep it off the loop
+                            tree = await asyncio.to_thread(p.decode_state_blob, blob)
+                            self._load_tree(tree)
+                        else:
+                            self._handle(pkt)
+                    except Exception as err:
+                        _LOGGER.debug("dropping malformed %s packet: %r", pkt.code, err)
         except OSError as err:
             _LOGGER.debug("read error: %r", err)
         if not self._closing:
             self._spawn(self._connection_lost())
 
     # ------------------------------------------------------------ handlers
+    def _state_blob(self, pkt: p.Packet) -> bytes | None:
+        """Return a complete compressed state blob from a ZB/CK packet, if any."""
+        if pkt.code == "ZB":
+            return p.zb_blob(pkt.payload)
+        if pkt.code == "CK":
+            return self._chunks.feed_blob(pkt.payload)
+        return None
+
     def _handle(self, pkt: p.Packet) -> None:
         code = pkt.code
         if code == "PV":
@@ -244,18 +261,15 @@ class StudioLiveClient:
                     for idx, pos in enumerate(positions, start=1):
                         path = "main/ch1/volume" if kind == "main" else f"{kind}/ch{idx}/volume"
                         self._update(path, pos)
-        elif code == "ZB":
-            self._load_tree(p.decode_zb(pkt.payload))
-        elif code == "CK":
-            tree = self._chunks.feed(pkt.payload)
-            if tree is not None:
-                self._load_tree(tree)
         elif code == "JM":
             msg = p.decode_json(pkt.payload)
             if msg.get("id") == "SubscriptionReply":
                 self._subscribed.set()
             for cb in list(self._json_cbs):
-                cb(msg)
+                try:
+                    cb(msg)
+                except Exception:
+                    _LOGGER.exception("json callback failed")
         elif code == "FD":
             self._handle_fd(pkt.payload)
 
@@ -303,6 +317,13 @@ class StudioLiveClient:
     def get(self, path: str, default: Any = None) -> Any:
         return self.state.get(path, default)
 
+    def get_float(self, path: str) -> float | None:
+        """A finite numeric value at ``path``, or None (guards against bad console data)."""
+        v = self.state.get(path)
+        if isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v):
+            return None
+        return float(v)
+
     # convenience ----------------------------------------------------------
     async def set_mute(self, channel: str, muted: bool) -> None:
         """Mute a channel/bus, e.g. ``set_mute("aux/ch5", True)``."""
@@ -312,15 +333,15 @@ class StudioLiveClient:
         await self.set_mute(channel, not self.is_muted(channel))
 
     def is_muted(self, channel: str) -> bool:
-        return bool(self.get(f"{channel}/mute", 0))
+        return bool(self.get_float(f"{channel}/mute"))
 
     async def set_volume(self, channel: str, position: float) -> None:
         """Set a fader position (0..1) on ``<channel>/volume``."""
         await self.set_value(f"{channel}/volume", min(1.0, max(0.0, position)))
 
     def get_volume(self, channel: str) -> float | None:
-        v = self.get(f"{channel}/volume")
-        return None if v is None else float(v)
+        v = self.get_float(f"{channel}/volume")
+        return None if v is None else min(1.0, max(0.0, v))
 
     async def set_volume_db(self, channel: str, db: float) -> None:
         await self.set_volume(channel, db_to_position(db))
@@ -446,7 +467,7 @@ class StudioLiveClient:
         return v if isinstance(v, str) and v else None
 
     def channel_count(self, kind: str) -> int:
-        return sum(1 for c in self.state.children(kind) if c.startswith("ch"))
+        return sum(1 for c in self.state.children(kind) if c[:2] == "ch" and c[2:].isdigit())
 
     def channel_name(self, channel: str) -> str | None:
         for key in ("username", "name"):
@@ -456,4 +477,4 @@ class StudioLiveClient:
         return None
 
     def is_linked(self, channel: str) -> bool:
-        return bool(self.get(f"{channel}/link", 0))
+        return bool(self.get_float(f"{channel}/link"))

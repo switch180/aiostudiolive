@@ -15,8 +15,9 @@ HEADER_LEN = 6
 MIN_FRAME_BODY = 6  # code + c-bytes
 DEFAULT_CBYTES = bytes([0x68, 0x00, 0x65, 0x00])
 METER_CBYTES = bytes([0x00, 0x00, 0x65, 0x00])
-MAX_DECOMPRESSED = 64 * 1024 * 1024  # zip-bomb guard
-MAX_CHUNKED_TOTAL = 64 * 1024 * 1024
+# A 24R state dump inflates to ~0.4 MiB; these caps leave large headroom while bounding work.
+MAX_DECOMPRESSED = 8 * 1024 * 1024
+MAX_CHUNKED_TOTAL = 4 * 1024 * 1024
 
 TCP_PORT = 53000
 DISCOVERY_PORT = 47809
@@ -163,10 +164,19 @@ def inflate(data: bytes) -> bytes:
     return out
 
 
-def decode_zb(payload: bytes) -> Any:
+def decode_state_blob(blob: bytes) -> Any:
+    """Inflate and decode a compressed state blob (CPU heavy: run off the event loop)."""
+    return ubjson_decode(inflate(blob))
+
+
+def zb_blob(payload: bytes) -> bytes:
     if len(payload) < 4:
         raise ProtocolError("ZB too short")
-    return ubjson_decode(inflate(payload[4:]))
+    return payload[4:]
+
+
+def decode_zb(payload: bytes) -> Any:
+    return decode_state_blob(zb_blob(payload))
 
 
 class ChunkAssembler:
@@ -176,22 +186,34 @@ class ChunkAssembler:
         self._parts: list[bytes] = []
         self._size = 0
 
-    def feed(self, payload: bytes) -> Any | None:
+    def reset(self) -> None:
+        self._parts, self._size = [], 0
+
+    def feed_blob(self, payload: bytes) -> bytes | None:
+        """Add a chunk; return the complete compressed blob once all chunks arrived."""
         if len(payload) < 16:
             raise ProtocolError("CK too short")
         offset, total, size = struct.unpack_from("<III", payload, 4)
-        if total > MAX_CHUNKED_TOTAL:
-            raise ProtocolError("CK total too large")
-        if offset == 0:
-            self._parts, self._size = [], 0
         data = payload[16 : 16 + size]
+        if total > MAX_CHUNKED_TOTAL or len(data) != size:
+            self.reset()
+            raise ProtocolError("CK chunk invalid")
+        if offset == 0:
+            self.reset()
+        if offset != self._size or self._size + size > total:
+            self.reset()
+            raise ProtocolError("CK chunk out of sequence")
         self._parts.append(data)
-        self._size += len(data)
-        if offset + size >= total:
+        self._size += size
+        if self._size == total:
             blob = b"".join(self._parts)
-            self._parts, self._size = [], 0
-            return ubjson_decode(inflate(blob))
+            self.reset()
+            return blob
         return None
+
+    def feed(self, payload: bytes) -> Any | None:
+        blob = self.feed_blob(payload)
+        return None if blob is None else decode_state_blob(blob)
 
 
 MS_TYPES: dict[int, str] = {
@@ -226,8 +248,9 @@ def decode_ms_faders(payload: bytes) -> dict[str, list[float]]:
             break
         gtype, _strip, offset, n = struct.unpack_from("<BBHH", payload, pos)
         pos += 6
-        name = MS_TYPES.get(gtype, f"unknown{gtype}")
-        out[name] = values[offset : offset + n]
+        name = MS_TYPES.get(gtype)
+        if name is not None:
+            out[name] = values[offset : offset + n]
     return out
 
 
