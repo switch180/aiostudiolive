@@ -33,6 +33,7 @@ jobs:
       pull-requests: read
     outputs:
       tag: ${{ steps.decide.outputs.tag }}
+      prerelease: ${{ steps.decide.outputs.prerelease }}
     steps:
       - id: decide
         env:
@@ -73,6 +74,12 @@ jobs:
             exit 1
           fi
           echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          # Prereleases (vX.Y.ZaN / bN / rcN) don't replace the public docs.
+          if [[ "${tag}" =~ (a|b|rc)[0-9]+$ ]]; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
 
   build:
     name: Build
@@ -150,6 +157,7 @@ jobs:
   docs:
     name: Publish docs
     needs: [plan, build]
+    if: needs.plan.outputs.prerelease == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read
