@@ -65,10 +65,13 @@ jobs:
           else
             issue=$(gh issue create --title "${title}" --label ci-failure --body "${body}" | grep -oE '[0-9]+$')
           fi
-          if out=$(gh api -X POST "repos/${GH_REPO}/issues/${issue}/assignees" -f 'assignees[]=Copilot' 2>&1) \
-             && jq -e '.assignees | map(.login) | any(test("[Cc]opilot"))' <<<"${out}" >/dev/null; then
+          # GITHUB_TOKEN cannot assign the Copilot coding agent; try, verify, else label for hand-off.
+          gh api -X POST "repos/${GH_REPO}/issues/${issue}/assignees" -f 'assignees[]=copilot-swe-agent[bot]' >/dev/null 2>&1 || true
+          if gh api "repos/${GH_REPO}/issues/${issue}" --jq '.assignees[].login' | grep -qi copilot; then
             echo "Assigned issue #${issue} to Copilot."
           else
-            echo "::warning::Could not assign Copilot to #${issue}; assign it by hand. (${out:0:200})"
+            gh label create copilot --color 8250DF --description "Waiting for the Copilot coding agent" 2>/dev/null || true
+            gh issue edit "${issue}" --add-label copilot
+            echo "::warning::Copilot not assigned to #${issue} (token refused); labelled 'copilot'."
           fi
           gh pr comment "${pr}" --body "CI failed; tracked in #${issue} for Copilot."
