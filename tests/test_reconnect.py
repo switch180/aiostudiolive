@@ -102,3 +102,23 @@ async def test_refused_and_last_rx(client: StudioLiveClient, mixer: FakeMixer) -
     with pytest.raises(client_mod.CannotConnect):
         await c.connect(timeout=5)  # Windows reports a refused local port after ~2 s
     assert c.last_disconnect_reason == DisconnectReason.REFUSED
+
+
+async def test_connection_dropped_right_after_sync_is_not_reported_connected(
+    mixer: FakeMixer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = StudioLiveClient._load_tree
+
+    def load_then_drop(self: StudioLiveClient, tree: object) -> None:
+        original(self, tree)
+        self._lost(self._gen, DisconnectReason.CLOSED_BY_PEER)  # closes just after its state
+
+    monkeypatch.setattr(StudioLiveClient, "_load_tree", load_then_drop)
+    c = StudioLiveClient("127.0.0.1", mixer.port, auto_reconnect=False)
+    reports: list[bool] = []
+    c.on_connection(reports.append)
+    with pytest.raises(client_mod.CannotConnect):
+        await c.connect(timeout=2)
+    assert reports == []  # never reported as connected, so no connected/disconnected flap
+    assert c.connection_state == "closed"
+    assert c.last_disconnect_reason == DisconnectReason.CLOSED_BY_PEER
