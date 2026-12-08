@@ -126,12 +126,12 @@ Consoles broadcast on UDP 47809 every few seconds. On a PC that also runs Univer
 
 ## Discovery and meters on Windows
 
-Discovery and meters need inbound UDP; control traffic doesn't. If `discover()` finds nothing or the meter callback never fires on Windows:
+Discovery and meters need inbound UDP; the control connection doesn't. If `discover()` finds nothing or the meter callback never fires on Windows:
 
-- Discovery listens on UDP 47809. Meters arrive on the port `subscribe_meters()` registers, which is a random free port unless you pass `local_port`.
-- Allow inbound UDP from the local subnet for the **base** `python.exe`, the interpreter a virtual environment was created from. A venv's `Scripts\python.exe` is only a launcher, so a firewall rule on it doesn't match.
-- Set the network profile to Private. Some managed PCs ignore local firewall rules on Public networks.
-- Broadcast discovery only reaches consoles on the same subnet or VLAN. Across VLANs, connect by IP (`StudioLiveClient(host)`, TCP 53000), which needs no inbound rule.
+- Discovery listens on UDP 47809. Meters arrive on the port `subscribe_meters()` registers, a random free port unless you pass `local_port`. Pass a fixed `local_port` if you want a firewall rule scoped to that one port; otherwise allow inbound UDP by program.
+- Allow inbound UDP from the console's address or subnet (not just your PC's own subnet) for the **base** `python.exe`, the interpreter a virtual environment was created from. A venv's `Scripts\python.exe` is only a launcher, so a firewall rule on it doesn't match.
+- Check the network profile. Rules created from Windows' "allow access" prompt often apply to Private networks only, and on managed PCs Group Policy can turn off local firewall rules for a profile. Setting the network to Private, or making the rule apply to the active profile, fixes both.
+- Broadcast discovery only reaches consoles on the same subnet or VLAN. Across VLANs, connect by IP (`StudioLiveClient(host)`, TCP 53000): the control connection needs no inbound rule, but meters still need inbound UDP allowed from the console's address or subnet.
 
 ## Connection lifecycle
 
