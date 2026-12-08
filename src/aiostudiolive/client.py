@@ -536,6 +536,9 @@ class StudioLiveClient:
         return None if v is None else min(1.0, max(0.0, v))
 
     async def set_volume_db(self, channel: str, db: float) -> None:
+        """Set a fader in dB (-84 is the bottom, -inf allowed; NaN and +inf are rejected)."""
+        if math.isnan(db) or db == math.inf:
+            raise ValueError("dB value must be a number below +inf")
         await self.set_volume(channel, db_to_position(db))
 
     def get_volume_db(self, channel: str) -> float | None:
@@ -544,6 +547,8 @@ class StudioLiveClient:
 
     async def step_volume_db(self, channel: str, delta_db: float) -> float:
         """Move a fader by ``delta_db`` dB; returns the new dB value."""
+        if not math.isfinite(delta_db):
+            raise ValueError("dB step must be a finite number")
         current = self.get_volume_db(channel)
         if current is None:
             raise StudioLiveError(f"unknown channel {channel}")

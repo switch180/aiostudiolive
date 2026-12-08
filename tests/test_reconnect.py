@@ -111,7 +111,7 @@ async def test_connection_dropped_right_after_sync_is_not_reported_connected(
 
     def load_then_drop(self: StudioLiveClient, tree: object) -> None:
         original(self, tree)
-        self._dead.set()  # the console closes just after sending its state
+        self._lost(self._gen, DisconnectReason.CLOSED_BY_PEER)  # closes just after its state
 
     monkeypatch.setattr(StudioLiveClient, "_load_tree", load_then_drop)
     c = StudioLiveClient("127.0.0.1", mixer.port, auto_reconnect=False)

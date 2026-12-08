@@ -357,3 +357,14 @@ async def test_non_finite_values_rejected(client: StudioLiveClient) -> None:
             await client.set_solo_level(bad)
         with pytest.raises(ValueError, match="finite"):
             await client.set_volume("line/ch1", bad)
+        with pytest.raises(ValueError, match="finite"):
+            await client.set_send_level("line/ch1", 5, bad)
+        with pytest.raises(ValueError, match="finite"):
+            await client.set_preamp_gain("line/ch1", bad)
+        with pytest.raises(ValueError, match="finite"):
+            await client.step_volume_db("line/ch1", bad)
+    for bad_db in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="dB value"):
+            await client.set_volume_db("line/ch1", bad_db)
+    await client.set_volume_db("line/ch1", float("-inf"))  # -inf is a valid "fader down"
+    assert client.get_volume("line/ch1") == 0.0
