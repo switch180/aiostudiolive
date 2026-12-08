@@ -124,6 +124,15 @@ for device in await discover(timeout=4):
 
 Consoles broadcast on UDP 47809 every few seconds. On a PC that also runs Universal Control, UC holds that port and discovery may find nothing. Enter the host by hand in that case.
 
+## Discovery and meters on Windows
+
+Discovery and meters need inbound UDP; control traffic doesn't. If `discover()` finds nothing or the meter callback never fires on Windows:
+
+- Discovery listens on UDP 47809. Meters arrive on the port `subscribe_meters()` registers, which is a random free port unless you pass `local_port`.
+- Allow inbound UDP from the local subnet for the **base** `python.exe`, the interpreter a virtual environment was created from. A venv's `Scripts\python.exe` is only a launcher, so a firewall rule on it doesn't match.
+- Set the network profile to Private. Some managed PCs ignore local firewall rules on Public networks.
+- Broadcast discovery only reaches consoles on the same subnet or VLAN. Across VLANs, connect by IP (`StudioLiveClient(host)`, TCP 53000), which needs no inbound rule.
+
 ## Connection lifecycle
 
 - `connect()` raises `CannotConnect` if the console doesn't answer within 15 s.
