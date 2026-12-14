@@ -34,7 +34,7 @@ Changelog = "https://github.com/switch180/aiostudiolive/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = ["pytest==9.2.0", "pytest-asyncio==1.5.0", "pytest-cov==7.1.0"]
-lint = ["ruff==0.17.6", "mypy==2.4.1"]
+lint = ["ruff==0.17.7", "mypy==2.4.1"]
 docs = ["mkdocs-material==9.8.2", "mkdocstrings==1.0.8", "mkdocstrings-python==2.0.11"]
 
 [tool.hatch.version]
